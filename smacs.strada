@@ -26,6 +26,9 @@ use Smacs::Commands;
 use Smacs::LargeFile;
 use Smacs::Browser;
 use Smacs::Term;
+use Smacs::Complete;
+use Smacs::Git;
+use Smacs::Search;
 
 our int $SIGWINCH_FLAG;    # set by SIGWINCH signal handler
 our int $EXIT_SIGNAL;      # set by INT/TERM/HUP signal handlers
@@ -120,6 +123,7 @@ our int $WIN_COUNT;     # number of windows
 
 our int $COMP_ACTIVE;       # 0=inactive, 1=popup visible
 our scalar $COMP_LIST;      # array ref of candidate strings
+our scalar $COMP_KINDS;     # array ref of candidate kind badges (parallel to COMP_LIST)
 our int $COMP_IDX;          # selected index in COMP_LIST
 our str $COMP_PREFIX;       # current prefix being completed
 our int $COMP_ROW;          # screen row for popup anchor (1-based)
@@ -128,6 +132,32 @@ our int $COMP_SCROLL;       # scroll offset for long lists
 our scalar $COMP_DEFS;      # hash ref: lang -> hash ref: category -> space-separated words
 our str $COMP_DIR;          # path to completion definition files
 our int $COMP_MODE;         # 0=disabled, 1=enabled
+our int $COMP_SMART_TAB;    # 1=TAB triggers completion after identifier/member operator
+our int $COMP_AUTO;         # 1=auto-open popup while typing
+our int $COMP_MIN_CHARS;    # minimum prefix length for auto-popup
+our int $COMP_MOVED;        # 1 if user explicitly navigated popup selection
+our int $COMP_IS_MEMBER;    # 1 if completing after -> or .
+
+our int $GUI_MODE;          # 1 when running inside native macOS/GUI host (--gui)
+our str $LAST_WIN_TITLE;    # last OSC 0 window title emitted in GUI mode
+our str $LAST_GUI_STATE;    # last OSC 777 state string emitted in GUI mode
+our str $LAST_GUI_SCROLL;   # last OSC 777 scroll telemetry emitted
+our str $LAST_GUI_TABS;     # last OSC 777 tabs telemetry emitted
+our str $LAST_GUI_FILE;     # last OSC 777 file/cwd telemetry emitted
+our str $LAST_GUI_COMP;     # last OSC 777 completion popup state emitted
+
+our int $WORD_WRAP;         # 0=horizontal scroll, 1=soft visual word wrap
+our int $GIT_GUTTER;        # 1=compute git diff gutter marks on open/save (0 disables for small/slow systems)
+our str $GIT_BRANCH;        # cached git branch for current buffer
+our scalar $GIT_MARKS;      # cached hash ref of git gutter marks for current buffer
+our int $COMP_POP_ROW;      # last rendered completion popup screen row (1-based)
+our int $COMP_POP_COL;      # last rendered completion popup screen col (1-based)
+our int $COMP_POP_W;        # last rendered completion popup width
+our int $COMP_POP_VIS;      # last rendered completion popup visible rows
+our scalar $SEARCH_RESULTS; # array ref of Smacs::Search matches for *Search*
+our str $SEARCH_DIR;        # directory of last project search
+our str $SEARCH_QUERY;      # query of last project search
+our str $GIT_VIEW_DIR;      # git root for *Git Status* / *Git Diff*
 
 # ===========================================================================
 # Terminal Functions
@@ -360,6 +390,21 @@ func read_key_raw() str {
             if ($c3 == -1) {
                 return "";
             }
+            # SGR mouse sequence: ESC [ < btn ; col ; row M/m
+            if ($c3 == 60) {
+                my str $mparams = "";
+                my int $mb = read_byte();
+                my int $mcnt = 0;
+                while ($mcnt < 32 && (($mb >= 48 && $mb <= 57) || $mb == 59)) {
+                    $mparams = $mparams . chr($mb);
+                    $mcnt = $mcnt + 1;
+                    $mb = read_byte();
+                }
+                if ($mb == 77 || $mb == 109) {
+                    return "MOUSE:" . $mparams . ":" . chr($mb);
+                }
+                return "";
+            }
             if ($c3 == 65) { return "UP"; }
             if ($c3 == 66) { return "DOWN"; }
             if ($c3 == 67) { return "RIGHT"; }
@@ -403,8 +448,8 @@ func read_key_raw() str {
                     if ($final == 72) { return "S-HOME"; }
                     if ($final == 70) { return "S-END"; }
                 }
-                # Alt+arrow keys: ESC[1;3A/B/C/D
-                if ($params eq "1;3") {
+                # Alt+arrow keys: ESC[1;3A/B/C/D (and macOS ESC[1;9A/B/C/D)
+                if ($params eq "1;3" || $params eq "1;9") {
                     if ($final == 65) { return "M-UP"; }
                     if ($final == 66) { return "M-DOWN"; }
                     if ($final == 67) { return "M-RIGHT"; }
@@ -446,6 +491,28 @@ func read_key_raw() str {
             return "M-BACKSPACE";
         }
         # Alt/Meta: ESC followed by char
+        if ($c2 == 95) {
+            # APC command sequence from GUI host: ESC _ payload BEL (or ESC \)
+            my str $payload = "";
+            my int $misses = 0;
+            while (length($payload) < 4096) {
+                my int $ab = read_byte();
+                if ($ab == -1) {
+                    $misses = $misses + 1;
+                    if ($misses > 20) { last; }
+                    next;
+                }
+                $misses = 0;
+                if ($ab == 7) { last; }
+                if ($ab == 27) {
+                    my int $ab2 = read_byte();
+                    if ($ab2 == 92) { last; }
+                    last;
+                }
+                $payload = $payload . chr($ab);
+            }
+            return "GUICMD:" . $payload;
+        }
         if ($c2 >= 32 && $c2 <= 126) {
             return "M-" . chr($c2);
         }
@@ -636,6 +703,8 @@ func buf_new(str $name, str $filename) void {
     $buf->{"bmenu_origin"} = "";
     $buf->{"term_vt"} = 0;
     $buf->{"term_cwd"} = "";
+    $buf->{"git_branch"} = "";
+    $buf->{"git_marks"} = {};
     push(@$BUFFERS, $buf);
 }
 
@@ -668,6 +737,8 @@ func buf_save_state() void {
     $buf->{"hex_prev_syntax"} = $HEX_PREV_SYNTAX;
     $buf->{"large_mode"} = $LARGE_MODE;
     $buf->{"lf"} = $LF_STATE;
+    $buf->{"git_branch"} = $GIT_BRANCH;
+    $buf->{"git_marks"} = $GIT_MARKS;
 }
 
 func buf_load_state(int $idx) void {
@@ -688,6 +759,9 @@ func buf_load_state(int $idx) void {
     $BNAME = $buf->{"name"};
     $SYNTAX = $buf->{"syntax"};
     $MODE = $buf->{"mode"};
+    $GIT_BRANCH = $buf->{"git_branch"} // "";
+    $GIT_MARKS = $buf->{"git_marks"};
+    if (!defined($GIT_MARKS)) { $GIT_MARKS = {}; }
     $UNDO = $buf->{"undo"};
     if (!defined($UNDO)) {
         $UNDO = [];
@@ -1547,12 +1621,35 @@ func lf_open_file(str $path) void {
     my scalar $b2 = $BUFFERS->[$BUF_IDX];
     $b2->{"hex_mode"} = 0;
     $b2->{"hex_data"} = undef;
+    git_refresh_buffer();
     buf_save_state();
 
     if ($is_new == 1) {
         set_msg($path . " (New file, Large File Mode)");
     } else {
         set_msg("Opened in Large File Mode (" . Smacs::LargeFile::format_bytes($dsize) . ", chunk " . Smacs::LargeFile::format_bytes($LARGE_CHUNK_SIZE) . "): " . $path);
+    }
+}
+
+func git_refresh_buffer() void {
+    my str $dir = "";
+    if (length($FNAME) > 0) {
+        $dir = Smacs::File::dirname($FNAME);
+        if ($dir eq ".") { $dir = core::getcwd(); }
+    } elsif ($MODE eq "Dired") {
+        $dir = $BUFFERS->[$BUF_IDX]->{"dired_dir"} // "";
+    }
+    if (length($dir) == 0) { $dir = core::getcwd(); }
+    $GIT_BRANCH = Smacs::Git::branch_for_dir($dir);
+    if ($GIT_GUTTER == 1 && $LARGE_MODE == 0 && length($FNAME) > 0) {
+        $GIT_MARKS = Smacs::Git::gutter_marks($FNAME);
+    } else {
+        $GIT_MARKS = {};
+    }
+    if (defined($BUFFERS) && $BUF_IDX >= 0 && $BUF_IDX < scalar(@$BUFFERS)) {
+        my scalar $gb = $BUFFERS->[$BUF_IDX];
+        $gb->{"git_branch"} = $GIT_BRANCH;
+        $gb->{"git_marks"} = $GIT_MARKS;
     }
 }
 
@@ -1640,6 +1737,7 @@ func file_open(str $path) void {
     $b2->{"hex_data"} = undef;
     $b2->{"large_mode"} = 0;
     $b2->{"lf"} = undef;
+    git_refresh_buffer();
     if ($is_new == 1) {
         set_msg($path . " (New file)");
     } elsif ($parsed->{"mixed_eol"} == 1) {
@@ -1694,7 +1792,7 @@ func lf_file_save_to(str $target_path, int $is_save_as) void {
             my int $yn = mb_read_yn("File exists; overwrite " . $target_path . "?");
             if ($yn != 1) { set_msg("Save cancelled."); return; }
         }
-    } else {
+    } elsif ($is_save_as == 0) {
         if (file_changed_on_disk() == 1) {
             my int $yn = mb_read_yn("File changed on disk; overwrite?");
             if ($yn != 1) { set_msg("Save cancelled."); return; }
@@ -1762,14 +1860,14 @@ func file_save_to(str $target_path, int $is_save_as) void {
             my int $yn = mb_read_yn("File exists; overwrite " . $target_path . "?");
             if ($yn != 1) { set_msg("Save cancelled."); return; }
         }
-    } else {
+    } elsif ($is_save_as == 0) {
         if (file_changed_on_disk() == 1) {
             my int $yn = mb_read_yn("File changed on disk; overwrite?");
             if ($yn != 1) { set_msg("Save cancelled."); return; }
         }
     }
     # Ensure newly-created or previously 0-byte files get a trailing newline once non-empty
-    if ($FILE_FINAL_NL == 0 && ($is_save_as == 1 || $FILE_SIZE <= 0)) {
+    if ($FILE_FINAL_NL == 0 && ($is_save_as >= 1 || $FILE_SIZE <= 0)) {
         if (!(line_count() == 1 && length(get_line(0)) == 0)) {
             $FILE_FINAL_NL = 1;
         }
@@ -1781,13 +1879,13 @@ func file_save_to(str $target_path, int $is_save_as) void {
     }
     my int $was_unnamed = (length($FNAME) == 0);
     $FNAME = $target_path;
-    if ($was_unnamed == 1 || $is_save_as == 1) {
+    if ($was_unnamed == 1 || $is_save_as >= 1) {
         $BNAME = uniquify_buffer_name($BUF_IDX, $FNAME);
         my str $detected = syn_detect($FNAME);
         if (length($detected) == 0) {
             $detected = detect_shebang_syntax($CL);
         }
-        if (length($detected) > 0 || $is_save_as == 1) {
+        if (length($detected) > 0 || $is_save_as >= 1) {
             $SYNTAX = $detected;
             $MODE = mode_for_syntax($SYNTAX);
             note_buffer_changed();
@@ -1797,6 +1895,7 @@ func file_save_to(str $target_path, int $is_save_as) void {
     $DIRTY = 0;
     mark_undo_history_dirty();
     refresh_disk_fingerprint();
+    git_refresh_buffer();
     buf_save_state();
     set_msg("Wrote " . $n . " lines to " . $FNAME);
 }
@@ -1923,6 +2022,33 @@ func load_config_file(str $path) void {
                     } else {
                         $COMP_MODE = 0;
                     }
+                } elsif ($key eq "completion-smart-tab") {
+                    if ($val eq "on" || $val eq "true" || $val eq "1") {
+                        $COMP_SMART_TAB = 1;
+                    } else {
+                        $COMP_SMART_TAB = 0;
+                    }
+                } elsif ($key eq "completion-auto") {
+                    if ($val eq "on" || $val eq "true" || $val eq "1") {
+                        $COMP_AUTO = 1;
+                    } else {
+                        $COMP_AUTO = 0;
+                    }
+                } elsif ($key eq "word-wrap") {
+                    if ($val eq "on" || $val eq "true" || $val eq "1") {
+                        $WORD_WRAP = 1;
+                    } else {
+                        $WORD_WRAP = 0;
+                    }
+                } elsif ($key eq "git-gutter") {
+                    if ($val eq "on" || $val eq "true" || $val eq "1") {
+                        $GIT_GUTTER = 1;
+                    } else {
+                        $GIT_GUTTER = 0;
+                    }
+                } elsif ($key eq "completion-min-chars") {
+                    my int $cmc = core::atoi($val);
+                    if ($cmc >= 1 && $cmc <= 10) { $COMP_MIN_CHARS = $cmc; }
                 } elsif ($key eq "complete-dir") {
                     my str $cdir = expand_tilde($val);
                     my array @cent = core::readdir($cdir);
@@ -1974,415 +2100,124 @@ func load_config() void {
 # ===========================================================================
 
 func comp_load_file(str $path, str $lang) void {
-    my scalar $fh = core::open($path, "r");
-    if (!defined($fh)) { return; }
-    if (!defined($COMP_DEFS->{$lang})) {
-        $COMP_DEFS->{$lang} = {};
-    }
-    my scalar $def = $COMP_DEFS->{$lang};
-    my str $line = <$fh>;
-    while (defined($line)) {
-        if (length($line) > 0 && substr($line, 0, 1) ne "#") {
-            my int $colon = index($line, ":");
-            if ($colon > 0) {
-                my str $cat = trim(substr($line, 0, $colon));
-                my str $words = trim(substr($line, $colon + 1));
-                if (length($words) > 0) {
-                    if (defined($def->{$cat}) && length($def->{$cat}) > 0) {
-                        $def->{$cat} = $def->{$cat} . " " . $words;
-                    } else {
-                        $def->{$cat} = $words;
-                    }
-                }
-            }
-        }
-        $line = <$fh>;
-    }
-    core::close($fh);
+    Smacs::Complete::load_file($COMP_DEFS, $path, $lang);
 }
 
 func comp_load_dir(str $dir) void {
-    my array @entries = core::readdir($dir);
-    my int $count = 0;
-    my int $i = 0;
-    while ($i < scalar(@entries)) {
-        my str $name = $entries[$i];
-        my int $nlen = length($name);
-        if ($nlen > 9 && substr($name, $nlen - 9) eq ".complete") {
-            my str $lang = substr($name, 0, $nlen - 9);
-            comp_load_file($dir . "/" . $name, $lang);
-            $count = $count + 1;
-        }
-        $i = $i + 1;
-    }
+    my int $count = Smacs::Complete::load_dir($COMP_DEFS, $dir);
     if ($count > 0) {
         set_msg("Loaded " . $count . " completion files from " . $dir);
     }
 }
 
-func comp_is_word_ch(str $ch) int {
-    my int $code = ord($ch);
-    # a-z
-    if ($code >= 97 && $code <= 122) { return 1; }
-    # A-Z
-    if ($code >= 65 && $code <= 90) { return 1; }
-    # 0-9
-    if ($code >= 48 && $code <= 57) { return 1; }
-    # underscore
-    if ($code == 95) { return 1; }
+func comp_is_readonly() int {
+    if ($HEX_MODE == 1) { return 1; }
+    if ($MODE eq "Term" || $MODE eq "Term-Copy" || $MODE eq "BufferMenu" ||
+        $MODE eq "Dired" || $MODE eq "Help") {
+        return 1;
+    }
     return 0;
 }
 
-func comp_find_prefix() str {
-    my str $line = get_line($CY);
-    my int $end = $CX;
-    my int $start = $end;
-    while ($start > 0) {
-        my str $ch = substr($line, $start - 1, 1);
-        if (comp_is_word_ch($ch) == 1) {
-            $start = $start - 1;
-        } elsif ($ch eq ":" && $start >= 2 && substr($line, $start - 2, 1) eq ":") {
-            # Include :: for namespaced completions
-            $start = $start - 2;
-        } elsif ($ch eq "$" || $ch eq "@" || $ch eq "%") {
-            $start = $start - 1;
-            last;
-        } else {
-            last;
-        }
-    }
-    if ($start >= $end) { return ""; }
-    return substr($line, $start, $end - $start);
+func comp_set_status() void {
+    my int $n = scalar(@$COMP_LIST);
+    if ($n == 0) { return; }
+    set_msg("Completion " . ($COMP_IDX + 1) . "/" . $n . " (TAB/RET accept, C-n/C-p nav, ESC cancel)");
 }
 
-func comp_scan_words(scalar $lines, str $prefix, scalar $seen, scalar $results) void {
-    my int $plen = length($prefix);
-    my int $li = 0;
-    my int $line_count = scalar(@$lines);
-    if ($line_count > 5000) { $line_count = 5000; }
-    while ($li < $line_count) {
-        my str $line = $lines->[$li];
-        my int $llen = length($line);
-        my int $ci = 0;
-        while ($ci < $llen) {
-            my str $ch = substr($line, $ci, 1);
-            if (comp_is_word_ch($ch) == 1 || $ch eq "$" || $ch eq "@" || $ch eq "%") {
-                my int $ws = $ci;
-                $ci = $ci + 1;
-                while ($ci < $llen) {
-                    my str $wch = substr($line, $ci, 1);
-                    if (comp_is_word_ch($wch) == 1) {
-                        $ci = $ci + 1;
-                    } elsif ($wch eq ":" && $ci + 1 < $llen && substr($line, $ci + 1, 1) eq ":") {
-                        $ci = $ci + 2;
-                    } else {
-                        last;
-                    }
-                }
-                my str $word = "" . substr($line, $ws, $ci - $ws);
-                if (length($word) >= 3 && $word ne $prefix) {
-                    if ($plen == 0 || substr($word, 0, $plen) eq $prefix) {
-                        my str $wkey = "" . $word;
-                        if (!defined($seen->{$wkey}) || length("" . $seen->{$wkey}) == 0) {
-                            $seen->{$wkey} = "1";
-                            push(@$results, $word);
-                        }
-                    }
-                }
-            } else {
-                $ci = $ci + 1;
-            }
-        }
-        $li = $li + 1;
+func comp_scroll_sync() void {
+    my int $max_vis = 8;
+    if ($COMP_IDX >= $COMP_SCROLL + $max_vis) {
+        $COMP_SCROLL = $COMP_IDX - $max_vis + 1;
+    }
+    if ($COMP_IDX < $COMP_SCROLL) {
+        $COMP_SCROLL = $COMP_IDX;
+    }
+    if ($COMP_SCROLL < 0) { $COMP_SCROLL = 0; }
+}
+
+func comp_apply_items(scalar $items) void {
+    $COMP_LIST = [];
+    $COMP_KINDS = [];
+    my int $i = 0;
+    my int $n = scalar(@$items);
+    while ($i < $n) {
+        my scalar $it = $items->[$i];
+        push(@$COMP_LIST, $it->{"word"});
+        push(@$COMP_KINDS, $it->{"kind"});
+        $i = $i + 1;
     }
 }
 
-func comp_scan_decls(scalar $lines, str $prefix, scalar $seen, scalar $results) void {
-    my int $plen = length($prefix);
-    my int $li = 0;
-    my int $lc = scalar(@$lines);
-    if ($lc > 10000) { $lc = 10000; }
-    while ($li < $lc) {
-        my str $line = $lines->[$li];
-        my int $llen = length($line);
-
-        # Scan for variable declarations: my/our/local TYPE? $var / @var / %var
-        my int $ci = 0;
-        while ($ci < $llen) {
-            # Look for 'my ', 'our ', 'local '
-            my int $is_decl = 0;
-            if ($ci + 3 <= $llen && substr($line, $ci, 3) eq "my ") {
-                $ci = $ci + 3;
-                $is_decl = 1;
-            } elsif ($ci + 4 <= $llen && substr($line, $ci, 4) eq "our ") {
-                $ci = $ci + 4;
-                $is_decl = 1;
-            } elsif ($ci + 6 <= $llen && substr($line, $ci, 6) eq "local ") {
-                $ci = $ci + 6;
-                $is_decl = 1;
-            }
-            if ($is_decl == 1) {
-                # Skip optional type: int, str, scalar, array, hash, num, etc.
-                while ($ci < $llen && substr($line, $ci, 1) eq " ") { $ci = $ci + 1; }
-                if ($ci < $llen && is_word_char(substr($line, $ci, 1)) == 1) {
-                    my str $fc = substr($line, $ci, 1);
-                    if (!($fc eq "$" || $fc eq "@" || $fc eq "%" || $fc eq "(")) {
-                        # Skip the type word
-                        while ($ci < $llen && is_word_char(substr($line, $ci, 1)) == 1) { $ci = $ci + 1; }
-                        while ($ci < $llen && substr($line, $ci, 1) eq " ") { $ci = $ci + 1; }
-                    }
-                }
-                # Now expect sigil + name
-                if ($ci < $llen) {
-                    my str $sigil = substr($line, $ci, 1);
-                    if ($sigil eq "$" || $sigil eq "@" || $sigil eq "%") {
-                        my int $vs = $ci;
-                        $ci = $ci + 1;
-                        while ($ci < $llen && is_word_char(substr($line, $ci, 1)) == 1) { $ci = $ci + 1; }
-                        my str $var = "" . substr($line, $vs, $ci - $vs);
-                        if (length($var) >= 2 && $var ne $prefix) {
-                            if ($plen == 0 || substr($var, 0, $plen) eq $prefix) {
-                                my str $vkey = "" . $var;
-                                if (!defined($seen->{$vkey}) || length("" . $seen->{$vkey}) == 0) {
-                                    $seen->{$vkey} = "1";
-                                    push(@$results, $var);
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                $ci = $ci + 1;
-            }
-        }
-
-        # Scan for function definitions: func/fn/sub NAME
-        my int $fi = 0;
-        while ($fi < $llen) {
-            my int $is_func = 0;
-            my int $kw_end = 0;
-            # Check for 'func ' or 'fn ' or 'sub '
-            if ($fi + 5 <= $llen && substr($line, $fi, 5) eq "func ") {
-                $is_func = 1;
-                $kw_end = $fi + 5;
-            } elsif ($fi + 3 <= $llen && substr($line, $fi, 3) eq "fn ") {
-                $is_func = 1;
-                $kw_end = $fi + 3;
-            } elsif ($fi + 4 <= $llen && substr($line, $fi, 4) eq "sub ") {
-                $is_func = 1;
-                $kw_end = $fi + 4;
-            }
-            if ($is_func == 1) {
-                # Must be at start of line or after whitespace/keywords
-                my int $ok = 0;
-                if ($fi == 0) { $ok = 1; }
-                elsif (substr($line, $fi - 1, 1) eq " " || substr($line, $fi - 1, 1) eq "\t") { $ok = 1; }
-                if ($ok == 1) {
-                    while ($kw_end < $llen && substr($line, $kw_end, 1) eq " ") { $kw_end = $kw_end + 1; }
-                    if ($kw_end < $llen && is_word_char(substr($line, $kw_end, 1)) == 1) {
-                        my int $ns = $kw_end;
-                        while ($kw_end < $llen && is_word_char(substr($line, $kw_end, 1)) == 1) { $kw_end = $kw_end + 1; }
-                        my str $fname = "" . substr($line, $ns, $kw_end - $ns);
-                        if (length($fname) >= 2 && $fname ne $prefix) {
-                            if ($plen == 0 || substr($fname, 0, $plen) eq $prefix) {
-                                my str $fkey = "" . $fname;
-                                if (!defined($seen->{$fkey}) || length("" . $seen->{$fkey}) == 0) {
-                                    $seen->{$fkey} = "1";
-                                    push(@$results, $fname);
-                                }
-                            }
-                        }
-                    }
-                }
-                $fi = $kw_end;
-            } else {
-                $fi = $fi + 1;
-            }
-        }
-
-        # Scan for C-style function definitions: type name( or type *name(
-        # Heuristic: line starts (after optional qualifiers) with word(s), then name(
-        my int $pi = 0;
-        # Skip leading whitespace
-        while ($pi < $llen && (substr($line, $pi, 1) eq " " || substr($line, $pi, 1) eq "\t")) { $pi = $pi + 1; }
-        # Skip preprocessor lines and comments
-        if ($pi < $llen && substr($line, $pi, 1) ne "#" && substr($line, $pi, 1) ne "/" && substr($line, $pi, 1) ne "*") {
-            # Collect words before a '(' — the last word before '(' is the function name
-            my int $paren = index($line, "(");
-            if ($paren > 0) {
-                # Walk backward from '(' to find function name
-                my int $pe = $paren;
-                # Skip * for pointer returns
-                while ($pe > $pi && substr($line, $pe - 1, 1) eq "*") { $pe = $pe - 1; }
-                # The function name is the word right before '('
-                my int $ne = $pe;
-                while ($ne > $pi && substr($line, $ne - 1, 1) eq " ") { $ne = $ne - 1; }
-                my int $ns = $ne;
-                while ($ns > $pi && is_word_char(substr($line, $ns - 1, 1)) == 1) { $ns = $ns - 1; }
-                if ($ns < $ne && $ns > $pi) {
-                    # There must be a return type before the name (at least one word before it)
-                    my str $fname = "" . substr($line, $ns, $ne - $ns);
-                    # Exclude control flow keywords
-                    if ($fname ne "if" && $fname ne "while" && $fname ne "for" && $fname ne "switch" && $fname ne "return" && $fname ne "sizeof" && $fname ne "else" && $fname ne "do" && $fname ne "case" && $fname ne "defined") {
-                        if (length($fname) >= 2 && $fname ne $prefix) {
-                            if ($plen == 0 || substr($fname, 0, $plen) eq $prefix) {
-                                my str $fkey = "" . $fname;
-                                if (!defined($seen->{$fkey}) || length("" . $seen->{$fkey}) == 0) {
-                                    $seen->{$fkey} = "1";
-                                    push(@$results, $fname);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        $li = $li + 1;
-    }
-}
-
-func comp_gather(str $prefix) scalar {
-    my scalar $seen = {};
-    my scalar $results = [];
-    my int $plen = length($prefix);
-
-    # 1. Language definition words first
-    if (length($SYNTAX) > 0 && defined($COMP_DEFS->{$SYNTAX})) {
-        my scalar $def = $COMP_DEFS->{$SYNTAX};
-        my array @cats = keys(%$def);
-        my int $ci = 0;
-        while ($ci < scalar(@cats)) {
-            my str $cat = $cats[$ci];
-            my str $words_str = $def->{$cat};
-            my array @words = split(" ", $words_str);
-            my int $wi = 0;
-            while ($wi < scalar(@words)) {
-                my str $w = $words[$wi];
-                if (length($w) > 0 && ($plen == 0 || substr($w, 0, $plen) eq $prefix)) {
-                    if (!defined($seen->{$w}) || length("" . $seen->{$w}) == 0) {
-                        $seen->{$w} = "1";
-                        push(@$results, $w);
-                    }
-                }
-                $wi = $wi + 1;
-            }
-            $ci = $ci + 1;
-        }
-    }
-
-    # 2. Syntax keywords (from syn_init / loaded vim syntax)
-    if (defined($SYN_KEYWORDS) && defined($SYN_KEYWORDS->{$SYNTAX})) {
-        my scalar $kw_hash = $SYN_KEYWORDS->{$SYNTAX};
-        my array @kws = keys(%$kw_hash);
-        my int $ki = 0;
-        while ($ki < scalar(@kws)) {
-            my str $kw = $kws[$ki];
-            if (length($kw) >= 2 && $kw ne $prefix && ($plen == 0 || substr($kw, 0, $plen) eq $prefix)) {
-                if (!defined($seen->{$kw}) || length("" . $seen->{$kw}) == 0) {
-                    $seen->{$kw} = "1";
-                    push(@$results, $kw);
-                }
-            }
-            $ki = $ki + 1;
-        }
-    }
-    if (length($SYNTAX) > 0 && defined($VIM_SYN) && defined($VIM_SYN->{$SYNTAX})) {
-        my scalar $vkw_groups = $VIM_SYN->{$SYNTAX}->{"keywords"};
-        if (defined($vkw_groups)) {
-            my array @grps = keys(%$vkw_groups);
-            my int $gi = 0;
-            while ($gi < scalar(@grps)) {
-                my str $gwords = $vkw_groups->{$grps[$gi]};
-                my array @gws = split(" ", $gwords);
-                my int $wi = 0;
-                while ($wi < scalar(@gws)) {
-                    my str $kw2 = $gws[$wi];
-                    if (length($kw2) >= 2 && $kw2 ne $prefix && ($plen == 0 || substr($kw2, 0, $plen) eq $prefix)) {
-                        if (!defined($seen->{$kw2}) || length("" . $seen->{$kw2}) == 0) {
-                            $seen->{$kw2} = "1";
-                            push(@$results, $kw2);
-                        }
-                    }
-                    $wi = $wi + 1;
-                }
-                $gi = $gi + 1;
-            }
-        }
-    }
-
-    # 3. Variables and function names from current buffer
-    comp_scan_decls($CL, $prefix, $seen, $results);
-
-    # 4. Current buffer words
-    comp_scan_words($CL, $prefix, $seen, $results);
-
-    # 5. Other open buffers (declarations then words)
+func comp_collect_other_buffers() scalar {
+    my scalar $others = [];
     my int $bi = 0;
     while ($bi < scalar(@$BUFFERS)) {
         if ($bi != $BUF_IDX) {
             my scalar $buf = $BUFFERS->[$bi];
-            my scalar $blines = $buf->{"lines"};
-            comp_scan_decls($blines, $prefix, $seen, $results);
-            comp_scan_words($blines, $prefix, $seen, $results);
+            my str $bm = $buf->{"mode"} // "";
+            if ($bm ne "Term" && $bm ne "Term-Copy" && $bm ne "Dired" &&
+                $bm ne "BufferMenu" && $bm ne "Help") {
+                push(@$others, $buf->{"lines"});
+            }
         }
         $bi = $bi + 1;
     }
-
-    return $results;
+    return $others;
 }
 
 func comp_anchor() void {
-    # Compute popup screen position from cursor
+    # Compute popup screen position from cursor (wrap-aware when soft wrap active)
     my scalar $win = $WINDOWS->[$WIN_IDX];
     my int $win_top = $win->{"top_row"};
     my int $win_left = $win->{"left_col"};
     my str $cur_line = get_line($CY);
     my int $cursor_col = u8_byte_to_col($cur_line, $CX);
-    my int $prefix_start_col = $cursor_col - u8_str_width($COMP_PREFIX);
+    my int $prefix_w = u8_str_width($COMP_PREFIX);
     my int $gutter = linum_width();
+    my int $is_wrap = ($WORD_WRAP == 1 && $MODE ne "Term" && $MODE ne "Dired" &&
+                       $MODE ne "BufferMenu" && $HEX_MODE == 0) ? 1 : 0;
+    if ($is_wrap == 1) {
+        my int $tw = $win->{"width"} - $gutter;
+        if ($tw < 1) { $tw = 1; }
+        my int $vrow = 0;
+        my int $li = $SY;
+        while ($li < $CY) {
+            $vrow = $vrow + wrap_line_rows(get_line($li), $tw);
+            $li = $li + 1;
+        }
+        my str $exp = expand_tabs($cur_line);
+        my scalar $segs = wrap_segments($exp, $tw);
+        my int $sc = scalar(@$segs);
+        my int $si = 0;
+        my int $seg_s0 = 0;
+        while ($si < $sc) {
+            my scalar $seg = $segs->[$si];
+            my int $s0 = $seg->{"start_col"};
+            my int $sw = $seg->{"width"};
+            if ($cursor_col >= $s0 && ($cursor_col < $s0 + $sw || $si == $sc - 1)) {
+                $seg_s0 = $s0;
+                last;
+            }
+            $si = $si + 1;
+        }
+        $COMP_ROW = $vrow + $si + $win_top + 2;
+        $COMP_COL = ($cursor_col - $seg_s0) - $prefix_w + 1 + $gutter + $win_left;
+        if ($COMP_COL < 1) { $COMP_COL = 1; }
+        return;
+    }
+    my int $prefix_start_col = $cursor_col - $prefix_w;
     $COMP_ROW = $CY - $SY + $win_top + 2;
     $COMP_COL = $prefix_start_col - $SX + 1 + $gutter + $win_left;
     if ($COMP_COL < 1) { $COMP_COL = 1; }
 }
 
-func comp_start() void {
-    if ($COMP_MODE == 0) {
-        set_msg("Completion mode is off. M-x completion-mode to enable.");
-        return;
-    }
-    $COMP_PREFIX = comp_find_prefix();
-    if (length($COMP_PREFIX) == 0) {
-        set_msg("No prefix at cursor.");
-        return;
-    }
-    $COMP_LIST = comp_gather($COMP_PREFIX);
-    my int $n = scalar(@$COMP_LIST);
-    if ($n == 0) {
-        set_msg("No completions.");
-        return;
-    }
-    if ($n == 1 && $COMP_LIST->[0] eq $COMP_PREFIX) {
-        set_msg("Sole completion.");
-        return;
-    }
-    if ($n == 1) {
-        $COMP_IDX = 0;
-        my str $sole = $COMP_LIST->[0];
-        comp_accept();
-        set_msg("Completed: " . $sole);
-        return;
-    }
-    $COMP_ACTIVE = 1;
-    $COMP_IDX = 0;
-    $COMP_SCROLL = 0;
-    comp_anchor();
-    set_msg("Completions: " . $n);
-}
-
 func comp_accept() void {
     if (scalar(@$COMP_LIST) == 0) {
         $COMP_ACTIVE = 0;
+        $COMP_KINDS = [];
+        $COMP_MOVED = 0;
+        $COMP_IS_MEMBER = 0;
         return;
     }
     undo_save();
@@ -2390,37 +2225,156 @@ func comp_accept() void {
     my str $word = $COMP_LIST->[$COMP_IDX];
     my str $line = get_line($CY);
     my int $ps = $CX - length($COMP_PREFIX);
-    my str $before = substr($line, 0, $ps);
+    if ($ps < 0) { $ps = 0; }
+    my str $before = "";
+    if ($ps > 0) { $before = substr($line, 0, $ps); }
     my str $after = "";
     if ($CX < length($line)) { $after = substr($line, $CX); }
     set_line($CY, $before . $word . $after);
     $CX = $ps + length($word);
     $DIRTY = 1;
     $COMP_ACTIVE = 0;
+    $COMP_LIST = [];
+    $COMP_KINDS = [];
+    $COMP_IDX = 0;
+    $COMP_SCROLL = 0;
+    $COMP_MOVED = 0;
+    $COMP_IS_MEMBER = 0;
     set_msg("");
 }
 
 func comp_dismiss() void {
     $COMP_ACTIVE = 0;
     $COMP_LIST = [];
+    $COMP_KINDS = [];
     $COMP_IDX = 0;
+    $COMP_SCROLL = 0;
+    $COMP_MOVED = 0;
+    $COMP_IS_MEMBER = 0;
     set_msg("");
 }
 
-func comp_update() void {
-    $COMP_PREFIX = comp_find_prefix();
-    if (length($COMP_PREFIX) == 0) {
-        comp_dismiss();
-        return;
+func comp_start_impl(int $silent) int {
+    if (comp_is_readonly() == 1) {
+        if ($silent == 0) { set_msg("Buffer is read-only."); }
+        return 0;
     }
-    $COMP_LIST = comp_gather($COMP_PREFIX);
-    if (scalar(@$COMP_LIST) == 0) {
-        comp_dismiss();
-        return;
+    if ($COMP_MODE == 0) {
+        if ($silent == 0) { set_msg("Completion mode is off. M-x completion-mode to enable."); }
+        return 0;
     }
+    my scalar $ctx = Smacs::Complete::extract_context(get_line($CY), $CX, $SYNTAX);
+    $COMP_PREFIX = $ctx->{"prefix"};
+    $COMP_IS_MEMBER = $ctx->{"is_member"};
+    if (length($COMP_PREFIX) == 0 && $COMP_IS_MEMBER == 0) {
+        if ($silent == 0) { set_msg("No prefix at cursor."); }
+        return 0;
+    }
+    my scalar $others = comp_collect_other_buffers();
+    my scalar $items = Smacs::Complete::gather($COMP_DEFS, $SYN_KEYWORDS, $VIM_SYN, $SYNTAX, $CL, $CY, $others, $ctx);
+    my int $n = scalar(@$items);
+    if ($n == 0) {
+        if ($silent == 0) { set_msg("No completions."); }
+        return 0;
+    }
+    if ($n == 1 && $items->[0]->{"word"} eq $COMP_PREFIX) {
+        if ($silent == 0) { set_msg("Sole completion."); }
+        return 0;
+    }
+    comp_apply_items($items);
+    if ($n == 1) {
+        $COMP_IDX = 0;
+        my str $sole = $COMP_LIST->[0];
+        comp_accept();
+        set_msg("Completed: " . $sole);
+        return 1;
+    }
+    $COMP_ACTIVE = 1;
     $COMP_IDX = 0;
     $COMP_SCROLL = 0;
+    $COMP_MOVED = 0;
     comp_anchor();
+    comp_set_status();
+    return 1;
+}
+
+func comp_start() void {
+    comp_start_impl(0);
+}
+
+func comp_auto_trigger() void {
+    if ($COMP_MODE == 0 || $COMP_AUTO == 0 || $COMP_ACTIVE == 1) { return; }
+    if (comp_is_readonly() == 1) { return; }
+    my scalar $ctx = Smacs::Complete::extract_context(get_line($CY), $CX, $SYNTAX);
+    my str $prefix = $ctx->{"prefix"};
+    my int $is_member = $ctx->{"is_member"};
+    if ($is_member == 0 && length($prefix) < $COMP_MIN_CHARS) { return; }
+
+    $COMP_PREFIX = $prefix;
+    $COMP_IS_MEMBER = $is_member;
+    my scalar $others = comp_collect_other_buffers();
+    my scalar $items = Smacs::Complete::gather($COMP_DEFS, $SYN_KEYWORDS, $VIM_SYN, $SYNTAX, $CL, $CY, $others, $ctx);
+    my int $n = scalar(@$items);
+    if ($n == 0) { return; }
+    if ($n == 1 && $items->[0]->{"word"} eq $COMP_PREFIX) { return; }
+
+    comp_apply_items($items);
+    $COMP_ACTIVE = 1;
+    $COMP_IDX = 0;
+    $COMP_SCROLL = 0;
+    $COMP_MOVED = 0;
+    comp_anchor();
+    comp_set_status();
+}
+
+func comp_update() void {
+    my scalar $ctx = Smacs::Complete::extract_context(get_line($CY), $CX, $SYNTAX);
+    $COMP_PREFIX = $ctx->{"prefix"};
+    $COMP_IS_MEMBER = $ctx->{"is_member"};
+    if (length($COMP_PREFIX) == 0 && $COMP_IS_MEMBER == 0) {
+        comp_dismiss();
+        return;
+    }
+    my scalar $others = comp_collect_other_buffers();
+    my scalar $items = Smacs::Complete::gather($COMP_DEFS, $SYN_KEYWORDS, $VIM_SYN, $SYNTAX, $CL, $CY, $others, $ctx);
+    if (scalar(@$items) == 0) {
+        comp_dismiss();
+        return;
+    }
+    comp_apply_items($items);
+    $COMP_IDX = 0;
+    $COMP_SCROLL = 0;
+    $COMP_MOVED = 0;
+    comp_anchor();
+    comp_set_status();
+}
+
+func comp_expand_common() int {
+    my int $n = scalar(@$COMP_LIST);
+    if ($n < 2) { return 0; }
+    my scalar $items = [];
+    my int $i = 0;
+    while ($i < $n) {
+        push(@$items, { "word" => $COMP_LIST->[$i], "kind" => "" });
+        $i = $i + 1;
+    }
+    my str $lcp = Smacs::Complete::common_prefix($items, $COMP_PREFIX);
+    if (length($lcp) <= length($COMP_PREFIX)) { return 0; }
+
+    undo_save();
+    $INSERT_GROUP = 0;
+    my str $line = get_line($CY);
+    my int $ps = $CX - length($COMP_PREFIX);
+    if ($ps < 0) { $ps = 0; }
+    my str $before = "";
+    if ($ps > 0) { $before = substr($line, 0, $ps); }
+    my str $after = "";
+    if ($CX < length($line)) { $after = substr($line, $CX); }
+    set_line($CY, $before . $lcp . $after);
+    $CX = $ps + length($lcp);
+    $DIRTY = 1;
+    comp_update();
+    return 1;
 }
 
 # ===========================================================================
@@ -3567,8 +3521,98 @@ func recenter() void {
     }
 }
 
+func wrap_segments(str $expanded, int $max_cols) scalar {
+    if ($max_cols < 1) { $max_cols = 1; }
+    my int $len = length($expanded);
+    if ($len == 0) {
+        return [{ "start_col" => 0, "text" => "", "width" => 0 }];
+    }
+    my scalar $segs = [];
+    my int $pos = 0;
+    my int $seg_start_col = 0;
+    while ($pos < $len) {
+        my int $i = $pos;
+        my int $seg_cols = 0;
+        my int $last_space_pos = -1;
+        my int $last_space_cols = 0;
+        while ($i < $len) {
+            my int $ni = u8_next($expanded, $i);
+            my int $cw = Smacs::Text::cluster_width($expanded, $i);
+            if ($cw > 0 && $seg_cols + $cw > $max_cols && $i > $pos) {
+                last;
+            }
+            if (substr($expanded, $i, 1) eq " ") {
+                $last_space_pos = $i;
+                $last_space_cols = $seg_cols + 1;
+            }
+            $seg_cols = $seg_cols + $cw;
+            $i = $ni;
+        }
+        my int $break_pos = $i;
+        my int $break_cols = $seg_cols;
+        if ($i < $len && $last_space_pos > $pos && $last_space_cols * 2 >= $max_cols) {
+            $break_pos = $last_space_pos + 1;
+            $break_cols = $last_space_cols;
+        }
+        push(@$segs, {
+            "start_col" => $seg_start_col,
+            "text" => substr($expanded, $pos, $break_pos - $pos),
+            "width" => $break_cols
+        });
+        $seg_start_col = $seg_start_col + $break_cols;
+        $pos = $break_pos;
+    }
+    return $segs;
+}
+
+func wrap_line_rows(str $raw, int $max_cols) int {
+    if (length($raw) > 4096) { return 1; }
+    my str $expanded = expand_tabs($raw);
+    my scalar $segs = wrap_segments($expanded, $max_cols);
+    return scalar(@$segs);
+}
+
+func wrap_cursor_seg_idx(str $raw, int $cx, int $max_cols) int {
+    if (length($raw) > 4096) { return 0; }
+    my str $expanded = expand_tabs($raw);
+    my scalar $segs = wrap_segments($expanded, $max_cols);
+    my int $cursor_col = u8_byte_to_col($raw, $cx);
+    my int $sc = scalar(@$segs);
+    my int $si = 0;
+    while ($si < $sc) {
+        my scalar $seg = $segs->[$si];
+        my int $s0 = $seg->{"start_col"};
+        my int $sw = $seg->{"width"};
+        if ($cursor_col >= $s0 && ($cursor_col < $s0 + $sw || $si == $sc - 1)) {
+            return $si;
+        }
+        $si = $si + 1;
+    }
+    return $sc - 1;
+}
+
 func scroll_adjust() void {
     my int $vis_rows = win_edit_rows();
+    if ($WORD_WRAP == 1 && $MODE ne "Term" && $MODE ne "Dired" && $MODE ne "BufferMenu" && $HEX_MODE == 0) {
+        $SX = 0;
+        if ($CY < $SY) {
+            $SY = $CY;
+        }
+        if ($SY < 0) { $SY = 0; }
+        my int $text_cols = win_text_cols();
+        while ($SY < $CY) {
+            my int $used = 0;
+            my int $li = $SY;
+            while ($li < $CY && $used <= $vis_rows) {
+                $used = $used + wrap_line_rows(get_line($li), $text_cols);
+                $li = $li + 1;
+            }
+            $used = $used + wrap_cursor_seg_idx(get_line($CY), $CX, $text_cols) + 1;
+            if ($used <= $vis_rows) { last; }
+            $SY = $SY + 1;
+        }
+        return;
+    }
     if ($CY < $SY) {
         $SY = $CY;
     }
@@ -3900,17 +3944,85 @@ func which_function() str {
     return $value;
 }
 
-func linum_width() int {
-    if ($LINUM == 0) { return 0; }
-    # Width = digits of max line number + 1 space
-    my int $maxln = line_count();
-    my int $digits = 1;
-    while ($maxln >= 10) {
-        $maxln = ($maxln - $maxln % 10) / 10;
-        $digits = $digits + 1;
+func git_has_gutter() int {
+    if (!defined($GIT_MARKS) || scalar(keys(%$GIT_MARKS)) == 0) { return 0; }
+    if ($HEX_MODE == 1 || $MODE eq "Dired" || $MODE eq "BufferMenu" ||
+        $MODE eq "Term" || $MODE eq "Term-Copy" || $MODE eq "Help" ||
+        $MODE eq "Search" || $MODE eq "GitStatus" || $MODE eq "GitDiff") {
+        return 0;
     }
-    if ($digits < 3) { $digits = 3; }
-    return $digits + 1;  # +1 for separator space
+    return 1;
+}
+
+func linum_width() int {
+    my int $w = 0;
+    if ($LINUM == 1) {
+        my int $maxln = line_count();
+        my int $digits = 1;
+        while ($maxln >= 10) {
+            $maxln = ($maxln - $maxln % 10) / 10;
+            $digits = $digits + 1;
+        }
+        if ($digits < 3) { $digits = 3; }
+        $w = $digits + 1;  # +1 for separator space
+    }
+    if (git_has_gutter() == 1) {
+        $w = $w + 1;
+    }
+    return $w;
+}
+
+func highlight_special_line(str $expanded, str $mode, int $filerow) str {
+    if ($mode eq "GitDiff") {
+        if ($filerow <= 1) {
+            return $E . "[1;36m" . $expanded . $E . "[0m";
+        }
+        if (length($expanded) >= 4 && substr($expanded, 0, 3) eq "@@ ") {
+            return $E . "[36m" . $expanded . $E . "[0m";
+        }
+        if (length($expanded) >= 1 && substr($expanded, 0, 1) eq "+") {
+            return $E . "[32m" . $expanded . $E . "[0m";
+        }
+        if (length($expanded) >= 1 && substr($expanded, 0, 1) eq "-") {
+            return $E . "[31m" . $expanded . $E . "[0m";
+        }
+        if (length($expanded) >= 5 && substr($expanded, 0, 5) eq "diff ") {
+            return $E . "[1;33m" . $expanded . $E . "[0m";
+        }
+        return $expanded;
+    }
+    if ($mode eq "GitStatus") {
+        if ($filerow <= 1) {
+            return $E . "[1;36m" . $expanded . $E . "[0m";
+        }
+        if (index($expanded, "## ") == 0) {
+            return $E . "[1;36m" . $expanded . $E . "[0m";
+        }
+        if (length($expanded) >= 3) {
+            my str $st2 = substr($expanded, 0, 2);
+            if ($st2 eq "??") { return $E . "[35m" . $expanded . $E . "[0m"; }
+            if (index($st2, "M") >= 0) { return $E . "[33m" . $expanded . $E . "[0m"; }
+            if (index($st2, "A") >= 0) { return $E . "[32m" . $expanded . $E . "[0m"; }
+            if (index($st2, "D") >= 0) { return $E . "[31m" . $expanded . $E . "[0m"; }
+        }
+        return $expanded;
+    }
+    if ($mode eq "Search") {
+        if ($filerow <= 1) {
+            return $E . "[1;36m" . $expanded . $E . "[0m";
+        }
+        my int $c1 = index($expanded, ":");
+        if ($c1 > 0) {
+            my int $c2 = index($expanded, ":", $c1 + 1);
+            if ($c2 > $c1) {
+                return $E . "[36m" . substr($expanded, 0, $c1) . $E . "[0m:"
+                    . $E . "[33m" . substr($expanded, $c1 + 1, $c2 - $c1 - 1) . $E . "[0m"
+                    . substr($expanded, $c2);
+            }
+        }
+        return $expanded;
+    }
+    return $expanded;
 }
 
 func render_status_bar(str $bname, str $mode, int $dirty, int $cy, int $cx, int $lcount, int $is_active, int $bar_width) str {
@@ -3984,6 +4096,18 @@ func render_status_bar(str $bname, str $mode, int $dirty, int $cy, int $cx, int 
         my int $display_col = u8_byte_to_col(get_line($cy), $cx) + 1;
         $right = " L" . ($cy + 1) . "/" . $lcount . " C" . $display_col . " ";
     }
+    if ($COMP_MODE == 1 && $is_active == 1 && $mode ne "Hex" && $mode ne "Term" &&
+        $mode ne "Term-Copy" && $mode ne "Dired" && $mode ne "BufferMenu" && $mode ne "Help" &&
+        $mode ne "Search" && $mode ne "GitStatus" && $mode ne "GitDiff") {
+        $disp_mode = $disp_mode . (($COMP_AUTO == 1) ? "/AutoComp" : "/Comp");
+    }
+    if ($WORD_WRAP == 1 && $is_active == 1 && $mode ne "Hex" && $mode ne "Term" &&
+        $mode ne "Dired" && $mode ne "BufferMenu") {
+        $disp_mode = $disp_mode . "/Wrap";
+    }
+    if ($is_active == 1 && length($GIT_BRANCH) > 0 && $mode ne "Term") {
+        $disp_mode = $disp_mode . " [" . terminal_safe($GIT_BRANCH) . "]";
+    }
     $right = "(" . $disp_mode . ") " . $right;
 
     # Fit cleanly within $bar_width so narrow split windows never overflow
@@ -4004,6 +4128,40 @@ func render_status_bar(str $bname, str $mode, int $dirty, int $cy, int $cx, int 
     if ($pad < 0) { $pad = 0; }
     $out = $out . $left . (" " x $pad) . $right . $E . "[0m";
     return $out;
+}
+
+func render_gutter_str(int $gutter, int $has_git, int $filerow, int $is_cont) str {
+    if ($gutter <= 0) { return ""; }
+    my int $num_w = $gutter - $has_git;
+    my str $res = "";
+    if ($num_w > 0) {
+        if ($is_cont == 1) {
+            $res = (" " x $num_w);
+        } else {
+            my str $num = "" . ($filerow + 1);
+            my int $pad_len = $num_w - 1 - length($num);
+            my str $pad_str = "";
+            if ($pad_len > 0) { $pad_str = " " x $pad_len; }
+            $res = $E . "[90m" . $pad_str . $num . " " . $E . "[0m";
+        }
+    }
+    if ($has_git == 1) {
+        if ($is_cont == 1) {
+            $res = $res . " ";
+        } else {
+            my str $gm = defined($GIT_MARKS) ? ($GIT_MARKS->{"" . $filerow} // "") : "";
+            if ($gm eq "+") {
+                $res = $res . $E . "[32m" . core::pack("C", 0xE2) . core::pack("C", 0x96) . core::pack("C", 0x8E) . $E . "[0m";
+            } elsif ($gm eq "~") {
+                $res = $res . $E . "[33m" . core::pack("C", 0xE2) . core::pack("C", 0x96) . core::pack("C", 0x8E) . $E . "[0m";
+            } elsif ($gm eq "-") {
+                $res = $res . $E . "[31m" . core::pack("C", 0xE2) . core::pack("C", 0x96) . core::pack("C", 0xBE) . $E . "[0m";
+            } else {
+                $res = $res . " ";
+            }
+        }
+    }
+    return $res;
 }
 
 func render() void {
@@ -4057,6 +4215,7 @@ func render() void {
     my str $save_syntax = $SYNTAX;
     my str $save_mode = $MODE;
     my scalar $save_cl = $CL;
+    my scalar $save_git_marks = $GIT_MARKS;
 
     # Active window geometry for cursor positioning later
     my int $active_top = 0;
@@ -4064,6 +4223,10 @@ func render() void {
     my int $active_width = $COLS;
     my int $active_height = $EDIT_ROWS;
     my int $active_gutter = $base_gutter;
+    my int $wrap_cur_sy = -1;
+    my int $wrap_cur_sx = -1;
+    my scalar $wrap_row_map = {};
+    my int $active_is_wrapped = 0;
 
     my int $wi = 0;
     while ($wi < $WIN_COUNT) {
@@ -4089,6 +4252,7 @@ func render() void {
             $BNAME = $save_bname;
             $SYNTAX = $save_syntax;
             $MODE = $save_mode;
+            $GIT_MARKS = $save_git_marks;
         } else {
             my scalar $wbuf = $BUFFERS->[$wbi];
             $BUF_IDX = $wbi;
@@ -4097,6 +4261,8 @@ func render() void {
             $BNAME = $wbuf->{"name"};
             $SYNTAX = $wbuf->{"syntax"};
             $MODE = $wbuf->{"mode"};
+            $GIT_MARKS = $wbuf->{"git_marks"};
+            if (!defined($GIT_MARKS)) { $GIT_MARKS = {}; }
             if (length($MODE) == 0) { $MODE = "Text"; }
             if (defined($win->{"cy"})) {
                 $CY = $win->{"cy"};
@@ -4117,6 +4283,7 @@ func render() void {
         my int $w_vt = $BUFFERS->[$wbi]->{"term_vt"} // 0;
         my int $is_term_live = ($MODE eq "Term" && $w_vt != 0) ? 1 : 0;
 
+        my int $has_git = git_has_gutter();
         my int $gutter = ($is_term_live == 1 || $MODE eq "Dired" || $MODE eq "BufferMenu") ? 0 : linum_width();
         if ($gutter >= $win_width) { $gutter = 0; }
         my int $text_cols = $win_width - $gutter;
@@ -4134,7 +4301,98 @@ func render() void {
             $active_gutter = $gutter;
         }
 
+        my int $use_wrap = ($WORD_WRAP == 1 && $is_term_live == 0 && $MODE ne "Dired" &&
+                            $MODE ne "BufferMenu" && $MODE ne "Hex") ? 1 : 0;
+        if ($is_active == 1) { $active_is_wrapped = $use_wrap; }
+
         # Draw text rows for this window using absolute positioning
+        if ($use_wrap == 1) {
+            my int $r = 0;
+            my int $filerow = $SY;
+            my int $lcnt = line_count();
+            while ($r < $win_height) {
+                if ($filerow < $lcnt) {
+                    my str $raw = get_line($filerow);
+                    my int $is_big = (length($raw) > 4096) ? 1 : 0;
+                    my str $expanded = ($is_big == 1) ? expand_tabs(substr($raw, 0, $text_cols * 4)) : expand_tabs($raw);
+                    my scalar $segs = wrap_segments($expanded, $text_cols);
+                    my str $colored = "";
+                    my int $has_color = 0;
+                    if ($is_big == 0) {
+                        if (length($SYNTAX) > 0) {
+                            $colored = highlight_line_cached($expanded, $SYNTAX, $filerow);
+                            $has_color = 1;
+                        } elsif ($MODE eq "Search" || $MODE eq "GitStatus" || $MODE eq "GitDiff") {
+                            $colored = highlight_special_line($expanded, $MODE, $filerow);
+                            $has_color = 1;
+                        }
+                    }
+                    my int $sc = scalar(@$segs);
+                    my int $cursor_col = ($is_active == 1 && $filerow == $CY) ? u8_byte_to_col($raw, $CX) : -1;
+                    if ($is_active == 1) {
+                        $wrap_row_map->{"" . $filerow} = [];
+                    }
+                    my int $si = 0;
+                    while ($si < $sc && $r < $win_height) {
+                        my int $scr_row = $win_top + $r + 1;
+                        my int $scr_col = $win_left + 1;
+                        $out = $out . $E . "[" . $scr_row . ";" . $scr_col . "H";
+                        my scalar $seg = $segs->[$si];
+                        my int $s0 = $seg->{"start_col"};
+                        my int $sw = $seg->{"width"};
+                        my str $display = $seg->{"text"};
+                        if ($has_color == 1) {
+                            $display = Smacs::Text::ansi_slice_cols($colored, $s0, $sw);
+                        }
+                        my str $row_content = render_gutter_str($gutter, $has_git, $filerow, ($si > 0) ? 1 : 0) . $display;
+                        my int $drawn_cols = $gutter + $sw;
+                        if ($reaches_right == 1) {
+                            $out = $out . $row_content . $E . "[K";
+                        } else {
+                            my int $rem_pad = $win_width - $drawn_cols;
+                            if ($rem_pad > 0) { $out = $out . $row_content . (" " x $rem_pad); }
+                            else { $out = $out . $row_content; }
+                        }
+                        if ($is_active == 1) {
+                            push(@{$wrap_row_map->{"" . $filerow}}, {
+                                "scr_y" => $win_top + $r,
+                                "start_col" => $s0,
+                                "width" => $sw
+                            });
+                            if ($filerow == $CY && $cursor_col >= $s0 && ($cursor_col < $s0 + $sw || $si == $sc - 1)) {
+                                $wrap_cur_sy = $win_top + $r + 1;
+                                $wrap_cur_sx = ($cursor_col - $s0) + 1 + $gutter + $win_left;
+                            }
+                        }
+                        $r = $r + 1;
+                        $si = $si + 1;
+                    }
+                    $filerow = $filerow + 1;
+                } else {
+                    my int $scr_row = $win_top + $r + 1;
+                    my int $scr_col = $win_left + 1;
+                    $out = $out . $E . "[" . $scr_row . ";" . $scr_col . "H";
+                    my str $row_content = "";
+                    my int $drawn_cols = 0;
+                    if ($gutter > 0) {
+                        my str $gpad = " " x ($gutter - 1);
+                        $row_content = $E . "[90m" . $gpad . "~" . $E . "[0m";
+                        $drawn_cols = $gutter;
+                    } else {
+                        $row_content = $E . "[90m~" . $E . "[0m";
+                        $drawn_cols = 1;
+                    }
+                    if ($reaches_right == 1) {
+                        $out = $out . $row_content . $E . "[K";
+                    } else {
+                        my int $rem_pad = $win_width - $drawn_cols;
+                        if ($rem_pad > 0) { $out = $out . $row_content . (" " x $rem_pad); }
+                        else { $out = $out . $row_content; }
+                    }
+                    $r = $r + 1;
+                }
+            }
+        } else {
         my int $r = 0;
         while ($r < $win_height) {
             my int $filerow = $r + $SY;
@@ -4157,11 +4415,7 @@ func render() void {
             my int $drawn_cols = 0;
             if ($filerow < line_count()) {
                 if ($gutter > 0) {
-                    my str $num = "" . ($filerow + 1);
-                    my int $pad_len = $gutter - 1 - length($num);
-                    my str $pad_str = "";
-                    if ($pad_len > 0) { $pad_str = " " x $pad_len; }
-                    $row_content = $row_content . $E . "[90m" . $pad_str . $num . " " . $E . "[0m";
+                    $row_content = render_gutter_str($gutter, $has_git, $filerow, 0);
                     $drawn_cols = $gutter;
                 }
                 my str $raw = get_line($filerow);
@@ -4189,6 +4443,13 @@ func render() void {
                             $display = $bcolored;
                         } else {
                             $display = Smacs::Text::ansi_slice_cols($bcolored, $SX, $text_cols);
+                        }
+                    } elsif ($MODE eq "Search" || $MODE eq "GitStatus" || $MODE eq "GitDiff") {
+                        my str $scolored = highlight_special_line($expanded, $MODE, $filerow);
+                        if ($SX == 0 && u8_str_width($expanded) <= $text_cols) {
+                            $display = $scolored;
+                        } else {
+                            $display = Smacs::Text::ansi_slice_cols($scolored, $SX, $text_cols);
                         }
                     }
                 } else {
@@ -4230,6 +4491,7 @@ func render() void {
                 }
             }
             $r = $r + 1;
+        }
         }
 
         # Draw status bar for this window
@@ -4276,6 +4538,7 @@ func render() void {
     $SYNTAX = $save_syntax;
     $MODE = $save_mode;
     $CL = $save_cl;
+    $GIT_MARKS = $save_git_marks;
 
     # Message bar (always at bottom row)
     my int $msg_row = $ROWS;
@@ -4293,22 +4556,57 @@ func render() void {
     if ($cursor_is_bracket == 1 && $bracket_x >= 0) {
         my str $hl = $E . "[1;33;44m";
         my str $rst = $E . "[0m";
-        my int $cy_screen = $CY - $SY + $active_top;
-        my int $cx_screen = u8_byte_to_col(get_line($CY), $bracket_x) - $SX;
-        if ($cy_screen >= $active_top && $cy_screen < $active_top + $active_height && $cx_screen >= 0 && $cx_screen < $text_cols) {
-            my str $bch = substr(get_line($CY), $bracket_x, 1);
-            my int $brow = $cy_screen + 1;
-            my int $bcol = $cx_screen + 1 + $gutter + $active_left;
-            $out = $out . $E . "[" . $brow . ";" . $bcol . "H" . $hl . $bch . $rst;
-        }
-        if ($match_y >= 0) {
-            my int $my_screen = $match_y - $SY + $active_top;
-            my int $mx_screen = u8_byte_to_col(get_line($match_y), $match_x) - $SX;
-            if ($my_screen >= $active_top && $my_screen < $active_top + $active_height && $mx_screen >= 0 && $mx_screen < $text_cols) {
-                my str $mch = substr(get_line($match_y), $match_x, 1);
-                my int $mrow = $my_screen + 1;
-                my int $mcol = $mx_screen + 1 + $gutter + $active_left;
-                $out = $out . $E . "[" . $mrow . ";" . $mcol . "H" . $hl . $mch . $rst;
+        my int $b_col = u8_byte_to_col(get_line($CY), $bracket_x);
+        if ($active_is_wrapped == 1) {
+            my scalar $bsegs = $wrap_row_map->{"" . $CY};
+            if (defined($bsegs)) {
+                my int $bi = 0;
+                while ($bi < scalar(@$bsegs)) {
+                    my scalar $bs = $bsegs->[$bi];
+                    if ($b_col >= $bs->{"start_col"} && $b_col < $bs->{"start_col"} + $bs->{"width"}) {
+                        my int $brow = $bs->{"scr_y"} + 1;
+                        my int $bcol = ($b_col - $bs->{"start_col"}) + 1 + $gutter + $active_left;
+                        $out = $out . $E . "[" . $brow . ";" . $bcol . "H" . $hl . substr(get_line($CY), $bracket_x, 1) . $rst;
+                        last;
+                    }
+                    $bi = $bi + 1;
+                }
+            }
+            if ($match_y >= 0) {
+                my scalar $msegs = $wrap_row_map->{"" . $match_y};
+                if (defined($msegs)) {
+                    my int $m_col = u8_byte_to_col(get_line($match_y), $match_x);
+                    my int $mi = 0;
+                    while ($mi < scalar(@$msegs)) {
+                        my scalar $ms = $msegs->[$mi];
+                        if ($m_col >= $ms->{"start_col"} && $m_col < $ms->{"start_col"} + $ms->{"width"}) {
+                            my int $mrow = $ms->{"scr_y"} + 1;
+                            my int $mcol = ($m_col - $ms->{"start_col"}) + 1 + $gutter + $active_left;
+                            $out = $out . $E . "[" . $mrow . ";" . $mcol . "H" . $hl . substr(get_line($match_y), $match_x, 1) . $rst;
+                            last;
+                        }
+                        $mi = $mi + 1;
+                    }
+                }
+            }
+        } else {
+            my int $cy_screen = $CY - $SY + $active_top;
+            my int $cx_screen = $b_col - $SX;
+            if ($cy_screen >= $active_top && $cy_screen < $active_top + $active_height && $cx_screen >= 0 && $cx_screen < $text_cols) {
+                my str $bch = substr(get_line($CY), $bracket_x, 1);
+                my int $brow = $cy_screen + 1;
+                my int $bcol = $cx_screen + 1 + $gutter + $active_left;
+                $out = $out . $E . "[" . $brow . ";" . $bcol . "H" . $hl . $bch . $rst;
+            }
+            if ($match_y >= 0) {
+                my int $my_screen = $match_y - $SY + $active_top;
+                my int $mx_screen = u8_byte_to_col(get_line($match_y), $match_x) - $SX;
+                if ($my_screen >= $active_top && $my_screen < $active_top + $active_height && $mx_screen >= 0 && $mx_screen < $text_cols) {
+                    my str $mch = substr(get_line($match_y), $match_x, 1);
+                    my int $mrow = $my_screen + 1;
+                    my int $mcol = $mx_screen + 1 + $gutter + $active_left;
+                    $out = $out . $E . "[" . $mrow . ";" . $mcol . "H" . $hl . $mch . $rst;
+                }
             }
         }
     }
@@ -4335,8 +4633,10 @@ func render() void {
         my str $rrst = $E . "[0m";
         my int $ry = $rsy;
         while ($ry <= $rey) {
+            my scalar $wsegs = ($active_is_wrapped == 1) ? $wrap_row_map->{"" . $ry} : undef;
             my int $scr_y = $ry - $SY + $active_top;
-            if ($scr_y >= $active_top && $scr_y < $active_top + $active_height) {
+            my int $in_view = ($active_is_wrapped == 1) ? (defined($wsegs) ? 1 : 0) : (($scr_y >= $active_top && $scr_y < $active_top + $active_height) ? 1 : 0);
+            if ($in_view == 1) {
                 my str $rline = get_line($ry);
                 my int $byte_start = 0;
                 my int $byte_end = length($rline);
@@ -4360,11 +4660,27 @@ func render() void {
                         $nx = u8_next($rline, $bp);
                         $rch = terminal_safe(substr($rline, $bp, $nx - $bp));
                     }
-                    my int $scr_x = $rcl - $SX;
-                    if ($scr_x >= 0 && $scr_x + $w <= $text_cols) {
-                        my int $rrow = $scr_y + 1;
-                        my int $rcol = $scr_x + 1 + $gutter + $active_left;
-                        $out = $out . $E . "[" . $rrow . ";" . $rcol . "H" . $rhl . $rch . $rrst;
+                    if ($active_is_wrapped == 1) {
+                        my int $wsi = 0;
+                        while ($wsi < scalar(@$wsegs)) {
+                            my scalar $ws = $wsegs->[$wsi];
+                            my int $ws0 = $ws->{"start_col"};
+                            my int $wsw = $ws->{"width"};
+                            if ($rcl >= $ws0 && $rcl + $w <= $ws0 + $wsw) {
+                                my int $rrow = $ws->{"scr_y"} + 1;
+                                my int $rcol = ($rcl - $ws0) + 1 + $gutter + $active_left;
+                                $out = $out . $E . "[" . $rrow . ";" . $rcol . "H" . $rhl . $rch . $rrst;
+                                last;
+                            }
+                            $wsi = $wsi + 1;
+                        }
+                    } else {
+                        my int $scr_x = $rcl - $SX;
+                        if ($scr_x >= 0 && $scr_x + $w <= $text_cols) {
+                            my int $rrow = $scr_y + 1;
+                            my int $rcol = $scr_x + 1 + $gutter + $active_left;
+                            $out = $out . $E . "[" . $rrow . ";" . $rcol . "H" . $rhl . $rch . $rrst;
+                        }
                     }
                     $rcl = $rcl + $w;
                     $bp = $nx;
@@ -4374,57 +4690,121 @@ func render() void {
         }
     }
 
-    # Completion popup overlay
-    if ($COMP_ACTIVE == 1 && scalar(@$COMP_LIST) > 0) {
+    # Completion popup overlay (CLI/TUI draws ANSI overlay; GUI host renders native popup via OSC 777;comp)
+    $COMP_POP_VIS = 0;
+    if ($GUI_MODE == 0 && $COMP_ACTIVE == 1 && scalar(@$COMP_LIST) > 0) {
         my int $max_visible = 8;
         my int $total = scalar(@$COMP_LIST);
         my int $visible = $total;
         if ($visible > $max_visible) { $visible = $max_visible; }
+        my int $has_sb = ($total > $visible) ? 1 : 0;
 
         my int $pop_row = $COMP_ROW;
         my int $pop_col = $COMP_COL;
 
-        # Find max width of candidates for uniform popup (clamped to screen width)
+        # Compute popup width from visible candidates + kind badges
         my int $max_w = 0;
         my int $mwi = 0;
-        while ($mwi < $total) {
-            my int $wlen = u8_str_width(terminal_safe($COMP_LIST->[$mwi]));
-            if ($wlen > $max_w) { $max_w = $wlen; }
+        while ($mwi < $visible) {
+            my int $idx = $COMP_SCROLL + $mwi;
+            if ($idx < $total) {
+                my int $wlen = u8_str_width(terminal_safe($COMP_LIST->[$idx]));
+                my str $kstr = ($idx < scalar(@$COMP_KINDS)) ? $COMP_KINDS->[$idx] : "";
+                my int $klen = (length($kstr) > 0) ? (length($kstr) + 4) : 0;
+                my int $rlen = 1 + $wlen + $klen + 1 + $has_sb;
+                if ($rlen > $max_w) { $max_w = $rlen; }
+            }
             $mwi = $mwi + 1;
         }
-        $max_w = $max_w + 2;
-        if ($max_w < 12) { $max_w = 12; }
-        if ($max_w > $COLS) { $max_w = $COLS; }
+        if ($max_w < 16) { $max_w = 16; }
+        my int $cap_w = 56;
+        if ($active_width >= 20 && $active_width < $cap_w) { $cap_w = $active_width; }
+        if ($COLS < $cap_w) { $cap_w = $COLS; }
+        if ($max_w > $cap_w) { $max_w = $cap_w; }
 
-        # Clamp to screen bounds
-        if ($pop_col + $max_w - 1 > $COLS) {
-            $pop_col = $COLS - $max_w + 1;
+        # Clamp horizontally to active window (or full screen if window narrower)
+        my int $win_right = $active_left + $active_width;
+        if ($active_width >= $max_w) {
+            if ($pop_col < $active_left + 1) { $pop_col = $active_left + 1; }
+            if ($pop_col + $max_w - 1 > $win_right) {
+                $pop_col = $win_right - $max_w + 1;
+            }
+        } else {
+            if ($pop_col + $max_w - 1 > $COLS) {
+                $pop_col = $COLS - $max_w + 1;
+            }
             if ($pop_col < 1) { $pop_col = 1; }
         }
-        # Flip above cursor if no room below
-        if ($pop_row + $visible > $ROWS - 1) {
+
+        # Flip above cursor if no room below inside active window
+        my int $max_row = $active_top + $active_height;
+        if ($max_row > $ROWS - 1) { $max_row = $ROWS - 1; }
+        if ($pop_row + $visible - 1 > $max_row) {
             $pop_row = $COMP_ROW - $visible - 1;
-            if ($pop_row < 1) { $pop_row = 1; }
+            my int $min_row = $active_top + 1;
+            if ($min_row < 1) { $min_row = 1; }
+            if ($pop_row < $min_row) { $pop_row = $min_row; }
         }
+
+        # Scrollbar thumb range
+        my int $sb_thumb_len = 1;
+        my int $sb_thumb_start = 0;
+        my str $sb_thumb_ch = core::pack("C", 0xE2) . core::pack("C", 0x96) . core::pack("C", 0x88);
+        my str $sb_track_ch = core::pack("C", 0xE2) . core::pack("C", 0x94) . core::pack("C", 0x82);
+        if ($has_sb == 1) {
+            $sb_thumb_len = int(($visible * $visible) / $total);
+            if ($sb_thumb_len < 1) { $sb_thumb_len = 1; }
+            if ($sb_thumb_len > $visible) { $sb_thumb_len = $visible; }
+            my int $max_scroll = $total - $visible;
+            if ($max_scroll > 0) {
+                $sb_thumb_start = int(($COMP_SCROLL * ($visible - $sb_thumb_len)) / $max_scroll);
+            }
+        }
+
+        $COMP_POP_ROW = $pop_row;
+        $COMP_POP_COL = $pop_col;
+        $COMP_POP_W = $max_w;
+        $COMP_POP_VIS = $visible;
 
         my int $ri = 0;
         while ($ri < $visible) {
             my int $idx = $COMP_SCROLL + $ri;
             if ($idx < $total) {
-                my str $entry = u8_truncate(terminal_safe($COMP_LIST->[$idx]), $max_w - 2);
-                my int $scr_r = $pop_row + $ri;
-                $out = $out . $E . "[" . $scr_r . ";" . $pop_col . "H";
-
-                if ($idx == $COMP_IDX) {
-                    $out = $out . $E . "[7m";
-                } else {
-                    $out = $out . $E . "[46;30m";
+                my str $kstr = ($idx < scalar(@$COMP_KINDS)) ? $COMP_KINDS->[$idx] : "";
+                my str $badge = "";
+                if (length($kstr) > 0) { $badge = "[" . terminal_safe($kstr) . "]"; }
+                my int $bw = u8_str_width($badge);
+                my int $avail_word = $max_w - 2 - $has_sb;
+                if ($bw > 0) { $avail_word = $avail_word - $bw - 2; }
+                if ($avail_word < 4) {
+                    $badge = "";
+                    $bw = 0;
+                    $avail_word = $max_w - 2 - $has_sb;
+                }
+                my str $entry = u8_truncate(terminal_safe($COMP_LIST->[$idx]), $avail_word);
+                my int $ew = u8_str_width($entry);
+                my int $gap = $max_w - 2 - $has_sb - $ew - $bw;
+                if ($gap < 0) { $gap = 0; }
+                my str $sb_ch = "";
+                if ($has_sb == 1) {
+                    if ($ri >= $sb_thumb_start && $ri < $sb_thumb_start + $sb_thumb_len) {
+                        $sb_ch = $sb_thumb_ch;
+                    } else {
+                        $sb_ch = $sb_track_ch;
+                    }
                 }
 
-                my int $ew = u8_str_width($entry);
-                my int $pad = $max_w - $ew - 1;
-                if ($pad < 0) { $pad = 0; }
-                $out = $out . " " . $entry . (" " x $pad) . $E . "[0m";
+                my int $scr_r = $pop_row + $ri;
+                $out = $out . $E . "[" . $scr_r . ";" . $pop_col . "H";
+                if ($idx == $COMP_IDX) {
+                    $out = $out . $E . "[7m " . $entry . (" " x $gap) . $badge . " " . $sb_ch . $E . "[0m";
+                } else {
+                    $out = $out . $E . "[46;30m " . $entry . (" " x $gap);
+                    if ($bw > 0) {
+                        $out = $out . $E . "[46;2;30m" . $badge . $E . "[22;46;30m";
+                    }
+                    $out = $out . " " . $sb_ch . $E . "[0m";
+                }
             }
             $ri = $ri + 1;
         }
@@ -4437,6 +4817,9 @@ func render() void {
     if ($MODE eq "Term" && $act_vt != 0) {
         $screen_y = $active_top + Smacs::Term::cursor_row($act_vt) + 1;
         $screen_x = $active_left + Smacs::Term::cursor_col($act_vt) + 1;
+    } elsif ($active_is_wrapped == 1 && $wrap_cur_sy >= 1) {
+        $screen_y = $wrap_cur_sy;
+        $screen_x = $wrap_cur_sx;
     } else {
         $screen_y = $CY - $SY + $active_top + 1;
         my str $cur_line = get_line($CY);
@@ -4451,7 +4834,91 @@ func render() void {
 
     $out = $out . $E . "[?25h";
 
+    if ($GUI_MODE == 1) {
+        my str $wtitle = (($DIRTY == 1) ? "● " : "") . $BNAME . " — Smacs";
+        if ($wtitle ne $LAST_WIN_TITLE) {
+            $LAST_WIN_TITLE = $wtitle;
+            $out = $out . $E . "]0;" . $wtitle . chr(7);
+        }
+        my str $gstate = "state:" . $DIRTY . ":" . $LINUM . ":" . $COMP_MODE . ":" . $COMP_AUTO . ":" . $COMP_SMART_TAB . ":" . $WHICH_FUNC . ":" . $HEX_MODE . ":" . $WORD_WRAP . ":" . $MODE;
+        if ($gstate ne $LAST_GUI_STATE) {
+            $LAST_GUI_STATE = $gstate;
+            $out = $out . $E . "]777;" . $gstate . chr(7);
+        }
+        my str $gscroll = "scroll:" . $SY . ":" . $active_height . ":" . line_count();
+        if ($gscroll ne $LAST_GUI_SCROLL) {
+            $LAST_GUI_SCROLL = $gscroll;
+            $out = $out . $E . "]777;" . $gscroll . chr(7);
+        }
+        my str $gtabs = "tabs:" . $BUF_IDX . ":";
+        my int $tbi = 0;
+        while ($tbi < buf_count()) {
+            my int $td = ($tbi == $BUF_IDX) ? $DIRTY : ($BUFFERS->[$tbi]->{"dirty"} // 0);
+            my str $tn = ($tbi == $BUF_IDX) ? $BNAME : ($BUFFERS->[$tbi]->{"name"} // "");
+            $tn = replace_all($tn, "|", "/");
+            $tn = replace_all($tn, "\t", " ");
+            if ($tbi > 0) { $gtabs = $gtabs . "\t"; }
+            $gtabs = $gtabs . $tbi . "|" . $td . "|" . $tn;
+            $tbi = $tbi + 1;
+        }
+        if ($gtabs ne $LAST_GUI_TABS) {
+            $LAST_GUI_TABS = $gtabs;
+            $out = $out . $E . "]777;" . $gtabs . chr(7);
+        }
+        my str $gcwd = core::getcwd();
+        if ($MODE eq "Dired") {
+            my str $dd = $BUFFERS->[$BUF_IDX]->{"dired_dir"} // "";
+            if (length($dd) > 0) { $gcwd = $dd; }
+        } elsif (length($FNAME) > 0) {
+            my str $fd = Smacs::File::dirname($FNAME);
+            if ($fd ne "." && length($fd) > 0) { $gcwd = $fd; }
+        }
+        my str $gfile = "file:" . $FNAME . "\t" . $gcwd;
+        if ($gfile ne $LAST_GUI_FILE) {
+            $LAST_GUI_FILE = $gfile;
+            $out = $out . $E . "]777;" . $gfile . chr(7);
+        }
+        my str $gcomp = "comp:0";
+        if ($COMP_ACTIVE == 1 && scalar(@$COMP_LIST) > 0) {
+            my str $spfx = replace_all($COMP_PREFIX, "\t", " ");
+            $spfx = replace_all($spfx, "\r", "");
+            $spfx = replace_all($spfx, "\n", "");
+            $spfx = replace_all($spfx, "|", "/");
+            $gcomp = "comp:1:" . $screen_y . ":" . $COMP_COL . ":" . $COMP_IDX . ":" . scalar(@$COMP_LIST) . ":" . $spfx;
+            my int $ci = 0;
+            my int $cn = scalar(@$COMP_LIST);
+            while ($ci < $cn && $ci < 80) {
+                my str $w = replace_all($COMP_LIST->[$ci], "\t", " ");
+                $w = replace_all($w, "|", "/");
+                $w = replace_all($w, "\r", "");
+                $w = replace_all($w, "\n", "");
+                my str $k = ($ci < scalar(@$COMP_KINDS)) ? $COMP_KINDS->[$ci] : "";
+                $k = replace_all($k, "\t", " ");
+                $k = replace_all($k, "|", "/");
+                $k = replace_all($k, "\r", "");
+                $k = replace_all($k, "\n", "");
+                my str $entry = "\t" . $w . "|" . $k;
+                if (length($gcomp) + length($entry) > 12000) { last; }
+                $gcomp = $gcomp . $entry;
+                $ci = $ci + 1;
+            }
+        }
+        if ($gcomp ne $LAST_GUI_COMP) {
+            $LAST_GUI_COMP = $gcomp;
+            $out = $out . $E . "]777;" . $gcomp . chr(7);
+        }
+    }
+
     core::write_fd(1, $out);
+}
+
+func gui_sync_clipboard(str $text) void {
+    if ($GUI_MODE == 0) { return; }
+    if (length($text) == 0 || length($text) > 1048576) { return; }
+    my str $b64 = core::base64_encode($text);
+    $b64 = replace_all($b64, "\n", "");
+    $b64 = replace_all($b64, "\r", "");
+    core::write_fd(1, $E . "]52;c;" . $b64 . chr(7));
 }
 
 # ===========================================================================
@@ -4806,6 +5273,7 @@ func edit_backward_kill_word() void {
     $KILL = substr($line, $CX, $end - $CX);
     set_line($CY, $before . $after);
     $DIRTY = 1;
+    gui_sync_clipboard($KILL);
 }
 
 func edit_forward_kill_word() void {
@@ -4840,6 +5308,7 @@ func edit_forward_kill_word() void {
     $CX = $start;
     set_line($CY, $before . $after);
     $DIRTY = 1;
+    gui_sync_clipboard($KILL);
 }
 
 func edit_delete() void {
@@ -4896,6 +5365,7 @@ func edit_kill_line() void {
     }
     $LAST_KILL = 1;
     $DIRTY = 1;
+    gui_sync_clipboard($KILL);
 }
 
 func insert_multiline_text(str $text) void {
@@ -5070,6 +5540,7 @@ func edit_kill_region() void {
     $MSET = 0;
     $SHIFT_MARK = 0;
     $DIRTY = 1;
+    gui_sync_clipboard($KILL);
     set_msg("Region killed.");
 }
 
@@ -5081,6 +5552,7 @@ func edit_copy_region() void {
     $KILL = get_region_text();
     $MSET = 0;
     $SHIFT_MARK = 0;
+    gui_sync_clipboard($KILL);
     set_msg("Region copied.");
 }
 
@@ -7202,6 +7674,329 @@ func cmd_replace_regexp() void {
 }
 
 # ===========================================================================
+# Project Search (*Search*) & Git Integration (*Git Status*, *Git Diff*)
+# ===========================================================================
+
+func resolve_search_dir() str {
+    if ($MODE eq "Dired") {
+        my str $dd = $BUFFERS->[$BUF_IDX]->{"dired_dir"} // "";
+        if (length($dd) > 0) { return $dd; }
+    }
+    my str $base = "";
+    if (length($FNAME) > 0) {
+        $base = path_dirname($FNAME);
+        if ($base eq "." || length($base) == 0) { $base = core::getcwd(); }
+    } else {
+        $base = core::getcwd();
+    }
+    my str $root = Smacs::Git::find_git_root($base);
+    if (length($root) > 0) { return $root; }
+    return $base;
+}
+
+func open_project_search(str $dir, str $query, int $cs, int $rx) void {
+    if (length($dir) == 0) { $dir = resolve_search_dir(); }
+    if (length($query) == 0) {
+        set_msg("Search query is empty.");
+        return;
+    }
+    set_msg("Searching " . $dir . " for '" . $query . "'...");
+    render();
+    my scalar $results = Smacs::Search::run_project_search($dir, $query, $cs, $rx);
+    if (!defined($results)) { $results = []; }
+    $SEARCH_RESULTS = $results;
+    $SEARCH_DIR = $dir;
+    $SEARCH_QUERY = $query;
+
+    my scalar $lines = [];
+    push(@$lines, "Search: " . $query . " in " . $dir . " (" . scalar(@$results) . " match(es))  [RET:open  g:refresh  q:close]");
+    push(@$lines, "---");
+    my str $dprefix = $dir;
+    if (length($dprefix) > 0 && substr($dprefix, length($dprefix) - 1, 1) ne "/") {
+        $dprefix = $dprefix . "/";
+    }
+    my int $plen = length($dprefix);
+    my int $ri = 0;
+    while ($ri < scalar(@$results)) {
+        my scalar $m = $results->[$ri];
+        my str $mf = $m->{"file"} // "";
+        if ($plen > 0 && length($mf) > $plen && substr($mf, 0, $plen) eq $dprefix) {
+            $mf = substr($mf, $plen);
+        }
+        push(@$lines, $mf . ":" . ($m->{"line"} // 1) . ":" . ($m->{"col"} // 1) . ": " . ($m->{"text"} // ""));
+        $ri = $ri + 1;
+    }
+    if (scalar(@$results) == 0) {
+        push(@$lines, "(no matches found)");
+    }
+
+    my str $prev = $BNAME;
+    buf_save_state();
+    win_save_state();
+    my int $idx = buf_find("*Search*");
+    if ($idx < 0) {
+        buf_new("*Search*", "");
+        $idx = buf_count() - 1;
+    }
+    my scalar $sb = $BUFFERS->[$idx];
+    $sb->{"lines"} = $lines;
+    $sb->{"mode"} = "Search";
+    $sb->{"syntax"} = "";
+    $sb->{"filename"} = "";
+    $sb->{"dirty"} = 0;
+    $sb->{"cy"} = (scalar(@$SEARCH_RESULTS) > 0) ? 2 : 0;
+    $sb->{"cx"} = 0;
+    $sb->{"sy"} = 0;
+    $sb->{"sx"} = 0;
+    $sb->{"mset"} = 0;
+    $sb->{"undo"} = [];
+    $sb->{"redo"} = [];
+    $sb->{"generation"} = ($sb->{"generation"} // 0) + 1;
+    $sb->{"highlight_cache"} = {};
+    $sb->{"which_cache_key"} = "";
+    $sb->{"git_branch"} = "";
+    $sb->{"git_marks"} = {};
+    buf_load_state($idx);
+    my scalar $cw = $WINDOWS->[$WIN_IDX];
+    $cw->{"buf_idx"} = $BUF_IDX;
+    $cw->{"cy"} = $CY;
+    $cw->{"cx"} = $CX;
+    $cw->{"sy"} = 0;
+    $cw->{"sx"} = 0;
+    if ($prev ne "*Search*") { $LAST_BUFFER = $prev; }
+    set_msg("Search: " . scalar(@$SEARCH_RESULTS) . " match(es). RET:open g:refresh q:close");
+}
+
+func search_open_selected() void {
+    my int $mi = $CY - 2;
+    if ($mi < 0 || $mi >= scalar(@$SEARCH_RESULTS)) {
+        set_msg("Move cursor to a match line and press RET.");
+        return;
+    }
+    my scalar $m = $SEARCH_RESULTS->[$mi];
+    my str $mfile = $m->{"file"} // "";
+    my int $mline = $m->{"line"} // 1;
+    my int $mcol = $m->{"col"} // 1;
+    if (length($mfile) == 0) { return; }
+    open_file_target($mfile, 0, 0, 0);
+    if ($mline > 0) {
+        goto_line_spec($mline . ":" . $mcol);
+        scroll_adjust();
+    }
+    set_msg($mfile . ":" . $mline);
+}
+
+func search_handle_key(str $key) int {
+    if ($key eq "RET" || $key eq "o") {
+        search_open_selected();
+        return 1;
+    }
+    if ($key eq "g") {
+        open_project_search($SEARCH_DIR, $SEARCH_QUERY, 0, 0);
+        return 1;
+    }
+    if ($key eq "q") {
+        cmd_kill_buffer();
+        return 1;
+    }
+    if ($key eq "n") { move_down(); return 1; }
+    if ($key eq "p") { move_up(); return 1; }
+    if ($key eq " ") { move_page_down(); return 1; }
+    if ($key eq "BACKSPACE") { move_page_up(); return 1; }
+    return 0;
+}
+
+func resolve_git_root_for_view(str $hint_file) str {
+    if (length($hint_file) > 0) {
+        my str $hd = path_dirname($hint_file);
+        if ($hd eq "." || length($hd) == 0) { $hd = core::getcwd(); }
+        my str $r0 = Smacs::Git::find_git_root($hd);
+        if (length($r0) > 0) { return $r0; }
+    }
+    if ($MODE eq "GitStatus" && length($GIT_VIEW_DIR) > 0) {
+        return $GIT_VIEW_DIR;
+    }
+    return Smacs::Git::find_git_root(resolve_search_dir());
+}
+
+func cmd_git_status() void {
+    my str $root = resolve_git_root_for_view($FNAME);
+    if (length($root) == 0) {
+        set_msg("Not inside a Git repository.");
+        return;
+    }
+    my scalar $raw_lines = Smacs::Git::run_status($root);
+    my scalar $lines = [];
+    push(@$lines, "Git Status: " . $root . "  (RET:open  d:diff  g:refresh  q:close)");
+    push(@$lines, "---");
+    my int $gi = 0;
+    while ($gi < scalar(@$raw_lines)) {
+        push(@$lines, $raw_lines->[$gi]);
+        $gi = $gi + 1;
+    }
+    $GIT_VIEW_DIR = $root;
+
+    my str $prev = $BNAME;
+    buf_save_state();
+    win_save_state();
+    my int $idx = buf_find("*Git Status*");
+    if ($idx < 0) {
+        buf_new("*Git Status*", "");
+        $idx = buf_count() - 1;
+    }
+    my scalar $gb = $BUFFERS->[$idx];
+    $gb->{"lines"} = $lines;
+    $gb->{"mode"} = "GitStatus";
+    $gb->{"syntax"} = "";
+    $gb->{"filename"} = "";
+    $gb->{"dirty"} = 0;
+    my int $init_y = (scalar(@$lines) > 3) ? 3 : ((scalar(@$lines) > 2) ? 2 : 0);
+    $gb->{"cy"} = $init_y;
+    $gb->{"cx"} = 0;
+    $gb->{"sy"} = 0;
+    $gb->{"sx"} = 0;
+    $gb->{"mset"} = 0;
+    $gb->{"undo"} = [];
+    $gb->{"redo"} = [];
+    $gb->{"generation"} = ($gb->{"generation"} // 0) + 1;
+    $gb->{"highlight_cache"} = {};
+    $gb->{"which_cache_key"} = "";
+    $gb->{"git_branch"} = Smacs::Git::branch_for_dir($root);
+    $gb->{"git_marks"} = {};
+    buf_load_state($idx);
+    my scalar $cw = $WINDOWS->[$WIN_IDX];
+    $cw->{"buf_idx"} = $BUF_IDX;
+    $cw->{"cy"} = $CY;
+    $cw->{"cx"} = 0;
+    $cw->{"sy"} = 0;
+    $cw->{"sx"} = 0;
+    if ($prev ne "*Git Status*") { $LAST_BUFFER = $prev; }
+    set_msg("Git Status (" . $root . "): RET:open d:diff g:refresh q:close");
+}
+
+func cmd_git_diff(str $file) void {
+    my str $root = resolve_git_root_for_view($file);
+    if (length($root) == 0) {
+        set_msg("Not inside a Git repository.");
+        return;
+    }
+    my scalar $raw_lines = Smacs::Git::run_diff($root, $file);
+    my scalar $lines = [];
+    my str $dtarget = (length($file) > 0) ? $file : $root;
+    push(@$lines, "Git Diff: " . $dtarget . "  (g:refresh  q:close)");
+    push(@$lines, "---");
+    my int $gi = 0;
+    while ($gi < scalar(@$raw_lines)) {
+        push(@$lines, $raw_lines->[$gi]);
+        $gi = $gi + 1;
+    }
+    $GIT_VIEW_DIR = $root;
+
+    my str $prev = $BNAME;
+    buf_save_state();
+    win_save_state();
+    my int $idx = buf_find("*Git Diff*");
+    if ($idx < 0) {
+        buf_new("*Git Diff*", "");
+        $idx = buf_count() - 1;
+    }
+    my scalar $gb = $BUFFERS->[$idx];
+    $gb->{"lines"} = $lines;
+    $gb->{"mode"} = "GitDiff";
+    $gb->{"syntax"} = "";
+    $gb->{"filename"} = "";
+    $gb->{"dirty"} = 0;
+    $gb->{"cy"} = 0;
+    $gb->{"cx"} = 0;
+    $gb->{"sy"} = 0;
+    $gb->{"sx"} = 0;
+    $gb->{"mset"} = 0;
+    $gb->{"undo"} = [];
+    $gb->{"redo"} = [];
+    $gb->{"generation"} = ($gb->{"generation"} // 0) + 1;
+    $gb->{"highlight_cache"} = {};
+    $gb->{"which_cache_key"} = "";
+    $gb->{"git_branch"} = Smacs::Git::branch_for_dir($root);
+    $gb->{"git_marks"} = {};
+    buf_load_state($idx);
+    my scalar $cw = $WINDOWS->[$WIN_IDX];
+    $cw->{"buf_idx"} = $BUF_IDX;
+    $cw->{"cy"} = 0;
+    $cw->{"cx"} = 0;
+    $cw->{"sy"} = 0;
+    $cw->{"sx"} = 0;
+    if ($prev ne "*Git Diff*") { $LAST_BUFFER = $prev; }
+    set_msg("Git Diff: g:refresh q:close");
+}
+
+func git_status_open_selected(int $as_diff) void {
+    if ($CY < 2 || length($GIT_VIEW_DIR) == 0) {
+        if ($as_diff == 1) { cmd_git_diff(""); }
+        else { set_msg("Move cursor to a changed file line."); }
+        return;
+    }
+    my str $line = get_line($CY);
+    if (length($line) < 4 || index($line, "## ") == 0 || index($line, "Git Status:") == 0) {
+        if ($as_diff == 1) { cmd_git_diff(""); }
+        else { set_msg("Move cursor to a changed file line."); }
+        return;
+    }
+    my str $rel = trim(substr($line, 3));
+    my int $arrow = index($rel, " -> ");
+    if ($arrow >= 0) {
+        $rel = trim(substr($rel, $arrow + 4));
+    }
+    if (length($rel) >= 2 && substr($rel, 0, 1) eq "\"" && substr($rel, length($rel) - 1, 1) eq "\"") {
+        $rel = substr($rel, 1, length($rel) - 2);
+    }
+    if (length($rel) == 0) { return; }
+    my str $full = $GIT_VIEW_DIR . "/" . $rel;
+    if ($as_diff == 1) {
+        cmd_git_diff($full);
+    } else {
+        open_file_target($full, 0, 0, 0);
+    }
+}
+
+func git_status_handle_key(str $key) int {
+    if ($key eq "RET" || $key eq "o") {
+        git_status_open_selected(0);
+        return 1;
+    }
+    if ($key eq "d") {
+        git_status_open_selected(1);
+        return 1;
+    }
+    if ($key eq "g") {
+        cmd_git_status();
+        return 1;
+    }
+    if ($key eq "q") {
+        cmd_kill_buffer();
+        return 1;
+    }
+    if ($key eq "n") { move_down(); return 1; }
+    if ($key eq "p") { move_up(); return 1; }
+    if ($key eq " ") { move_page_down(); return 1; }
+    if ($key eq "BACKSPACE") { move_page_up(); return 1; }
+    return 0;
+}
+
+func git_diff_handle_key(str $key) int {
+    if ($key eq "g") {
+        cmd_git_diff("");
+        return 1;
+    }
+    if ($key eq "q") {
+        cmd_kill_buffer();
+        return 1;
+    }
+    if ($key eq " ") { move_page_down(); return 1; }
+    if ($key eq "BACKSPACE") { move_page_up(); return 1; }
+    return 0;
+}
+
+# ===========================================================================
 # M-x Commands
 # ===========================================================================
 
@@ -7300,9 +8095,8 @@ func cmd_quit_editor() void {
     $RUNNING = 0;
 }
 
-func cmd_mx() void {
-    my str $cmd = mb_read_with_complete("M-x ", "mx");
-    if ($MB_CANCELLED == 1 || length($cmd) == 0) { return; }
+func run_mx_command(str $cmd) void {
+    if (length($cmd) == 0) { return; }
 
     # Guard text-mutating commands in Hex or Help read-only mode
     if ($HEX_MODE == 1) {
@@ -7313,7 +8107,9 @@ func cmd_mx() void {
             return;
         }
     }
-    if ($MODE eq "Help" || $MODE eq "Dired" || $MODE eq "BufferMenu" || $MODE eq "Term" || $MODE eq "Term-Copy") {
+    if ($MODE eq "Help" || $MODE eq "Dired" || $MODE eq "BufferMenu" ||
+        $MODE eq "Search" || $MODE eq "GitStatus" || $MODE eq "GitDiff" ||
+        $MODE eq "Term" || $MODE eq "Term-Copy") {
         if ($cmd eq "replace-regexp" || $cmd eq "query-replace" || $cmd eq "replace-string" ||
             $cmd eq "large-replace-all" || $cmd eq "tabify" || $cmd eq "untabify" ||
             $cmd eq "fill-paragraph" || $cmd eq "comment-region" || $cmd eq "uncomment-region") {
@@ -7664,12 +8460,73 @@ func cmd_mx() void {
         }
         return;
     }
+    if ($cmd eq "completion-auto-mode") {
+        if ($COMP_AUTO == 0) {
+            $COMP_AUTO = 1;
+            $COMP_MODE = 1;
+            set_msg("Auto-completion popup enabled.");
+        } else {
+            $COMP_AUTO = 0;
+            set_msg("Auto-completion popup disabled.");
+        }
+        return;
+    }
+    if ($cmd eq "completion-smart-tab-mode") {
+        if ($COMP_SMART_TAB == 0) {
+            $COMP_SMART_TAB = 1;
+            set_msg("Smart TAB completion enabled.");
+        } else {
+            $COMP_SMART_TAB = 0;
+            set_msg("Smart TAB completion disabled.");
+        }
+        return;
+    }
     if ($cmd eq "reload-completions") {
         if (length($COMP_DIR) > 0) {
             $COMP_DEFS = {};
             comp_load_dir($COMP_DIR);
         } else {
             set_msg("No complete-dir configured.");
+        }
+        return;
+    }
+    if ($cmd eq "visual-line-mode" || $cmd eq "word-wrap-mode") {
+        if ($WORD_WRAP == 0) {
+            $WORD_WRAP = 1;
+            $SX = 0;
+            scroll_adjust();
+            set_msg("Word wrap enabled.");
+        } else {
+            $WORD_WRAP = 0;
+            scroll_adjust();
+            set_msg("Word wrap disabled.");
+        }
+        return;
+    }
+    if ($cmd eq "rgrep" || $cmd eq "project-search") {
+        my str $pq = mb_read_complete_hist("Search in project: ", "", "search");
+        if ($MB_CANCELLED == 0 && length($pq) > 0) {
+            open_project_search(resolve_search_dir(), $pq, 0, 0);
+        }
+        return;
+    }
+    if ($cmd eq "git-status") {
+        cmd_git_status();
+        return;
+    }
+    if ($cmd eq "git-diff") {
+        cmd_git_diff($FNAME);
+        return;
+    }
+    if ($cmd eq "git-gutter-mode") {
+        if ($GIT_GUTTER == 0) {
+            $GIT_GUTTER = 1;
+            git_refresh_buffer();
+            set_msg("Git gutter markers enabled.");
+        } else {
+            $GIT_GUTTER = 0;
+            $GIT_MARKS = {};
+            set_msg("Git gutter markers disabled.");
         }
         return;
     }
@@ -7740,6 +8597,12 @@ func cmd_mx() void {
     if ($cmd eq "uncomment-region") { uncomment_region(); return; }
 
     set_msg("Unknown command: " . $cmd);
+}
+
+func cmd_mx() void {
+    my str $cmd = mb_read_with_complete("M-x ", "mx");
+    if ($MB_CANCELLED == 1 || length($cmd) == 0) { return; }
+    run_mx_command($cmd);
 }
 
 # ===========================================================================
@@ -9567,8 +10430,8 @@ func describe_key(str $dk) void {
     if ($dk eq "C- ") { set_msg("C-SPC: set-mark"); return; }
     if ($dk eq "C-h") { set_msg("C-h: help prefix (b=bindings, k=describe-key, l=license)"); return; }
     if ($dk eq "M-v" || $dk eq "PGUP") { set_msg($dk . ": page-up"); return; }
-    if ($dk eq "M-f" || $dk eq "M-RIGHT" || $dk eq "C-RIGHT") { set_msg($dk . ": forward-word"); return; }
-    if ($dk eq "M-b" || $dk eq "M-LEFT" || $dk eq "C-LEFT") { set_msg($dk . ": backward-word"); return; }
+    if ($dk eq "M-f" || $dk eq "M-F" || $dk eq "M-RIGHT" || $dk eq "C-RIGHT") { set_msg($dk . ": forward-word"); return; }
+    if ($dk eq "M-b" || $dk eq "M-B" || $dk eq "M-LEFT" || $dk eq "C-LEFT") { set_msg($dk . ": backward-word"); return; }
     if ($dk eq "M-UP" || $dk eq "C-UP") { set_msg($dk . ": backward-paragraph"); return; }
     if ($dk eq "M-DOWN" || $dk eq "C-DOWN") { set_msg($dk . ": forward-paragraph"); return; }
     if ($dk eq "M-<") { set_msg("M-<: beginning-of-buffer"); return; }
@@ -9584,7 +10447,14 @@ func describe_key(str $dk) void {
     if ($dk eq "M-BACKSPACE") { set_msg("M-Backspace: backward-kill-word"); return; }
     if ($dk eq "BACKSPACE") { set_msg("Backspace: backward-delete-char"); return; }
     if ($dk eq "RET") { set_msg("RET: newline"); return; }
-    if ($dk eq "TAB") { set_msg("TAB: indent"); return; }
+    if ($dk eq "TAB") {
+        if ($COMP_MODE == 1 && $COMP_SMART_TAB == 1) {
+            set_msg("TAB: smart autocomplete / indent");
+        } else {
+            set_msg("TAB: indent");
+        }
+        return;
+    }
     set_msg($dk . " is not bound");
 }
 
@@ -9689,7 +10559,7 @@ func show_help_bindings() void {
     push(@$lines, "  M-d             Kill word forward");
     push(@$lines, "  M-q             Fill paragraph");
     push(@$lines, "  M-Backspace     Kill word backward");
-    push(@$lines, "  M-TAB           Autocomplete");
+    push(@$lines, "  M-TAB           Autocomplete (or smart TAB in completion-mode)");
     push(@$lines, "  C-_ / C-x u     Undo");
     push(@$lines, "  M-/             Redo");
     push(@$lines, "  C-o             Other window / Open line");
@@ -9750,7 +10620,11 @@ func show_help_bindings() void {
     push(@$lines, "  dired, dired-jump, buffer-menu,");
     push(@$lines, "  create-terminal, term-copy-mode,");
     push(@$lines, "  hex-mode (toggle hex editor view),");
-    push(@$lines, "  completion-mode, reload-completions");
+    push(@$lines, "  completion-mode, completion-auto-mode,");
+    push(@$lines, "  completion-smart-tab-mode, load-completions,");
+    push(@$lines, "  reload-completions,");
+    push(@$lines, "  visual-line-mode, word-wrap-mode,");
+    push(@$lines, "  rgrep, project-search, git-status, git-diff, git-gutter-mode");
 
     open_help_buffer("*Help*", $lines);
 }
@@ -9791,6 +10665,768 @@ func clear_shift_select() void {
     }
 }
 
+func find_in_line(str $line, str $query, int $from_x, int $cs, int $rx, int $backward) scalar {
+    my scalar $none = { "pos" => -1, "len" => 0 };
+    if (length($query) == 0) { return $none; }
+    my int $llen = length($line);
+    if ($from_x < 0) { $from_x = 0; }
+    if ($from_x > $llen) { $from_x = $llen; }
+
+    if ($rx == 0) {
+        my str $hay = ($cs == 1) ? $line : lc($line);
+        my str $ndl = ($cs == 1) ? $query : lc($query);
+        my int $qlen = length($ndl);
+        if ($qlen == 0 || $qlen > $llen) { return $none; }
+        if ($backward == 0) {
+            if ($from_x > $llen - $qlen) { return $none; }
+            my int $idx = index(substr($hay, $from_x), $ndl);
+            if ($idx < 0) { return $none; }
+            return { "pos" => $from_x + $idx, "len" => $qlen };
+        } else {
+            my int $last = -1;
+            my int $p = 0;
+            while ($p <= $from_x && $p <= $llen - $qlen) {
+                my int $hit = index(substr($hay, $p), $ndl);
+                if ($hit < 0) { last; }
+                my int $abs_p = $p + $hit;
+                if ($abs_p > $from_x) { last; }
+                $last = $abs_p;
+                $p = $abs_p + 1;
+            }
+            if ($last < 0) { return $none; }
+            return { "pos" => $last, "len" => $qlen };
+        }
+    }
+
+    my str $pat = ($cs == 1) ? $query : ("(?i)" . $query);
+    if ($backward == 0) {
+        if ($from_x >= $llen) { return $none; }
+        my str $sub = substr($line, $from_x);
+        my scalar $caps = re::capture($sub, $pat);
+        if (!defined($caps) || scalar(@$caps) == 0) { return $none; }
+        my str $mstr = $caps->[0] // "";
+        if (length($mstr) == 0) { return $none; }
+        my int $off = index($sub, $mstr);
+        if ($off < 0) { return $none; }
+        return { "pos" => $from_x + $off, "len" => length($mstr) };
+    } else {
+        my int $last_p = -1;
+        my int $last_l = 0;
+        my int $p = 0;
+        while ($p <= $from_x && $p < $llen) {
+            my str $sub = substr($line, $p);
+            my scalar $caps = re::capture($sub, $pat);
+            if (!defined($caps) || scalar(@$caps) == 0) { last; }
+            my str $mstr = $caps->[0] // "";
+            if (length($mstr) == 0) { last; }
+            my int $off = index($sub, $mstr);
+            if ($off < 0) { last; }
+            my int $abs_p = $p + $off;
+            if ($abs_p > $from_x) { last; }
+            $last_p = $abs_p;
+            $last_l = length($mstr);
+            $p = $abs_p + 1;
+        }
+        if ($last_p < 0) { return $none; }
+        return { "pos" => $last_p, "len" => $last_l };
+    }
+}
+
+func gui_find_step(str $query, int $cs, int $rx, int $backward) int {
+    if (length($query) == 0) { return 0; }
+    my int $n = line_count();
+    if ($n <= 0) { return 0; }
+    if ($backward == 0) {
+        my int $y = $CY;
+        my int $sx = $CX;
+        my int $passes = 0;
+        while ($passes <= $n) {
+            my scalar $hit = find_in_line(get_line($y), $query, $sx, $cs, $rx, 0);
+            if ($hit->{"pos"} >= 0) {
+                $MY = $y;
+                $MX = $hit->{"pos"};
+                $CY = $y;
+                $CX = $hit->{"pos"} + $hit->{"len"};
+                $MSET = 1;
+                $SHIFT_MARK = 1;
+                scroll_adjust();
+                return 1;
+            }
+            $y = ($y + 1) % $n;
+            $sx = 0;
+            $passes = $passes + 1;
+        }
+    } else {
+        my int $y = $CY;
+        my int $max_x = $CX - 1;
+        if ($MSET == 1 && $MY == $CY && $MX < $CX) {
+            $max_x = $MX - 1;
+        }
+        my int $passes = 0;
+        while ($passes <= $n) {
+            my str $line = get_line($y);
+            my int $lim = ($passes == 0) ? $max_x : (length($line) - 1);
+            if ($lim >= 0) {
+                my scalar $hit = find_in_line($line, $query, $lim, $cs, $rx, 1);
+                if ($hit->{"pos"} >= 0) {
+                    $MY = $y;
+                    $MX = $hit->{"pos"};
+                    $CY = $y;
+                    $CX = $hit->{"pos"} + $hit->{"len"};
+                    $MSET = 1;
+                    $SHIFT_MARK = 1;
+                    scroll_adjust();
+                    return 1;
+                }
+            }
+            $y = ($y > 0) ? ($y - 1) : ($n - 1);
+            $passes = $passes + 1;
+        }
+    }
+    return 0;
+}
+
+func gui_handle_cmd(str $payload) void {
+    if ($payload eq "new") {
+        my str $uname = "Untitled";
+        if (buf_find($uname) >= 0) {
+            my int $ui = 2;
+            while (buf_find("Untitled<" . $ui . ">") >= 0) { $ui = $ui + 1; }
+            $uname = "Untitled<" . $ui . ">";
+        }
+        buf_save_state();
+        win_save_state();
+        buf_new($uname, "");
+        buf_load_state(buf_count() - 1);
+        my scalar $cw = $WINDOWS->[$WIN_IDX];
+        $cw->{"buf_idx"} = $BUF_IDX;
+        $cw->{"cy"} = 0;
+        $cw->{"cx"} = 0;
+        $cw->{"sy"} = 0;
+        $cw->{"sx"} = 0;
+        set_msg("New note: " . $uname);
+        return;
+    }
+    if (length($payload) > 5 && substr($payload, 0, 5) eq "open:") {
+        my str $path = expand_tilde(substr($payload, 5));
+        if (length($path) > 0) { open_file_target($path, 0, 0, 0); }
+        return;
+    }
+    if (length($payload) > 11 && substr($payload, 0, 11) eq "open-large:") {
+        my str $path = expand_tilde(substr($payload, 11));
+        if (length($path) > 0) { open_file_target($path, 1, 0, 0); }
+        return;
+    }
+    if ($payload eq "save") {
+        if ($HEX_MODE == 1) { hex_file_save(); return; }
+        if ($MODE eq "BufferMenu") { bmenu_save_selected(); return; }
+        if ($MODE eq "Dired" || $MODE eq "Help" || $MODE eq "Search" || $MODE eq "GitStatus" || $MODE eq "GitDiff" || $MODE eq "Term" || $MODE eq "Term-Copy") {
+            set_msg("Buffer is not a file buffer.");
+            return;
+        }
+        if (length($FNAME) == 0) {
+            core::write_fd(1, $E . "]777;need-save-as" . chr(7));
+            return;
+        }
+        file_save();
+        return;
+    }
+    if (length($payload) > 7 && substr($payload, 0, 7) eq "saveas:") {
+        my str $path = expand_tilde(substr($payload, 7));
+        if (length($path) > 0) {
+            if ($HEX_MODE == 1) {
+                $FNAME = $path;
+                hex_file_save();
+            } else {
+                file_save_to($path, 2);
+            }
+        }
+        return;
+    }
+    if ($payload eq "close") { cmd_kill_buffer(); return; }
+    if (length($payload) > 12 && substr($payload, 0, 12) eq "comp-accept:") {
+        if ($COMP_ACTIVE == 1) {
+            my int $cidx = core::atoi(substr($payload, 12));
+            if ($cidx >= 0 && $cidx < scalar(@$COMP_LIST)) {
+                $COMP_IDX = $cidx;
+                comp_accept();
+            }
+        }
+        return;
+    }
+    if (length($payload) > 12 && substr($payload, 0, 12) eq "comp-select:") {
+        if ($COMP_ACTIVE == 1) {
+            my int $sidx = core::atoi(substr($payload, 12));
+            if ($sidx >= 0 && $sidx < scalar(@$COMP_LIST)) {
+                $COMP_IDX = $sidx;
+                $COMP_MOVED = 1;
+                comp_scroll_sync();
+                comp_set_status();
+            }
+        }
+        return;
+    }
+    if ($payload eq "comp-dismiss") {
+        if ($COMP_ACTIVE == 1) { comp_dismiss(); }
+        return;
+    }
+    if (length($payload) > 11 && substr($payload, 0, 11) eq "switch-buf:") {
+        my int $ti = core::atoi(substr($payload, 11));
+        if ($ti >= 0 && $ti < buf_count() && $ti != $BUF_IDX) {
+            my str $prev = $BNAME;
+            buf_save_state();
+            win_save_state();
+            buf_load_state($ti);
+            my scalar $cw = $WINDOWS->[$WIN_IDX];
+            $cw->{"buf_idx"} = $BUF_IDX;
+            if ($prev ne $BNAME) { $LAST_BUFFER = $prev; }
+        }
+        return;
+    }
+    if (length($payload) > 10 && substr($payload, 0, 10) eq "close-buf:") {
+        my int $ci = core::atoi(substr($payload, 10));
+        if ($ci >= 0 && $ci < buf_count()) {
+            kill_buffer_at($ci, 0);
+        }
+        return;
+    }
+    if (length($payload) > 10 && substr($payload, 0, 10) eq "scroll-to:") {
+        if ($MODE eq "Term" || $HEX_MODE == 1) { return; }
+        my int $vis_rows = win_edit_rows();
+        my int $max_sy = line_count() - $vis_rows;
+        if ($max_sy < 0) { $max_sy = 0; }
+        my int $nsy = core::atoi(substr($payload, 10));
+        if ($nsy < 0) { $nsy = 0; }
+        if ($nsy > $max_sy) { $nsy = $max_sy; }
+        $SY = $nsy;
+        if ($CY < $SY) { $CY = $SY; }
+        if ($CY >= $SY + $vis_rows) { $CY = $SY + $vis_rows - 1; }
+        clamp_cursor();
+        return;
+    }
+    if (length($payload) > 10 && substr($payload, 0, 10) eq "export-md:") {
+        my str $epath = substr($payload, 10);
+        if (length($epath) > 0) {
+            core::spew($epath, join("\n", @$CL) . "\n");
+            core::write_fd(1, $E . "]777;md-ready:" . $epath . chr(7));
+        }
+        return;
+    }
+    if (length($payload) > 13 && substr($payload, 0, 13) eq "export-print:") {
+        my str $ppath = substr($payload, 13);
+        if (length($ppath) > 0) {
+            core::spew($ppath, join("\n", @$CL) . "\n");
+            core::write_fd(1, $E . "]777;print-ready:" . $ppath . chr(7));
+        }
+        return;
+    }
+    if (length($payload) > 6 && substr($payload, 0, 6) eq "rgrep:") {
+        my str $rest = substr($payload, 6);
+        my int $tb = index($rest, "\t");
+        if ($tb >= 0) {
+            my str $sdir = substr($rest, 0, $tb);
+            my str $sq = substr($rest, $tb + 1);
+            if (length($sq) > 0) { open_project_search($sdir, $sq, 0, 0); }
+        }
+        return;
+    }
+    if ((length($payload) > 13 && substr($payload, 0, 13) eq "save-session:") ||
+        (length($payload) > 9 && substr($payload, 0, 9) eq "autosave:")) {
+        my str $sdir = (index($payload, "save-session:") == 0) ? substr($payload, 13) : substr($payload, 9);
+        if (length($sdir) == 0) { return; }
+        core::mkdir($sdir, 0755);
+        buf_save_state();
+        my str $tsv = "active\t" . $BUF_IDX . "\n";
+        my int $bi = 0;
+        while ($bi < buf_count()) {
+            my scalar $b = $BUFFERS->[$bi];
+            my str $bm = $b->{"mode"} // "Text";
+            if ($bm ne "Term" && $bm ne "Term-Copy" && $bm ne "Dired" &&
+                $bm ne "BufferMenu" && $bm ne "Help" && $bm ne "Search" &&
+                $bm ne "GitStatus" && $bm ne "GitDiff") {
+                my str $bn = replace_all($b->{"name"} // "", "\t", " ");
+                my str $bf = replace_all($b->{"filename"} // "", "\t", " ");
+                my int $bd = $b->{"dirty"} // 0;
+                my int $bcy = $b->{"cy"} // 0;
+                my int $bcx = $b->{"cx"} // 0;
+                my str $bak = "";
+                if ($bd == 1 || (length($bf) == 0 && scalar(@{$b->{"lines"}}) > 1) ||
+                    (length($bf) == 0 && length($b->{"lines"}->[0]) > 0)) {
+                    $bak = $sdir . "/buf_" . $bi . ".txt";
+                    core::spew($bak, join("\n", @{$b->{"lines"}}) . "\n");
+                }
+                if (length($bf) > 0 || length($bak) > 0) {
+                    $tsv = $tsv . "buf\t" . $bn . "\t" . $bf . "\t" . $bd . "\t" . $bcy . "\t" . $bcx . "\t" . $bak . "\n";
+                }
+            }
+            $bi = $bi + 1;
+        }
+        core::spew($sdir . "/session.tsv", $tsv);
+        return;
+    }
+    if (length($payload) > 13 && substr($payload, 0, 13) eq "load-session:") {
+        my str $sdir = substr($payload, 13);
+        my str $sfile = $sdir . "/session.tsv";
+        if (length($sdir) == 0 || file_exists($sfile) == 0) { return; }
+        my scalar $raw = Smacs::File::read_all($sfile);
+        if (!defined($raw) || length($raw) == 0) { return; }
+        my array @srows = split("\n", $raw);
+        my int $target_active = 0;
+        my int $restored_cnt = 0;
+        my int $ri = 0;
+        while ($ri < scalar(@srows)) {
+            my str $row = $srows[$ri];
+            if (index($row, "active\t") == 0) {
+                $target_active = core::atoi(substr($row, 7));
+            } elsif (index($row, "buf\t") == 0) {
+                my array @cols = split("\t", $row);
+                my str $bn = (scalar(@cols) > 1) ? $cols[1] : "Untitled";
+                my str $bf = (scalar(@cols) > 2) ? $cols[2] : "";
+                my int $bd = (scalar(@cols) > 3) ? core::atoi($cols[3]) : 0;
+                my int $bcy = (scalar(@cols) > 4) ? core::atoi($cols[4]) : 0;
+                my int $bcx = (scalar(@cols) > 5) ? core::atoi($cols[5]) : 0;
+                my str $bak = (scalar(@cols) > 6) ? $cols[6] : "";
+                if (length($bf) > 0 && file_exists($bf) == 1) {
+                    open_file_target($bf, 0, 0, 0);
+                    if (length($bak) > 0 && file_exists($bak) == 1 && $bd == 1) {
+                        my scalar $bdata = Smacs::File::read_all($bak);
+                        if (defined($bdata)) {
+                            my scalar $bp = Smacs::File::parse_text($bdata);
+                            $BUFFERS->[$BUF_IDX]->{"lines"} = $bp->{"lines"};
+                            $CL = $bp->{"lines"};
+                            $DIRTY = 1;
+                            note_buffer_changed();
+                        }
+                    }
+                    $CY = $bcy;
+                    $CX = $bcx;
+                    clamp_cursor();
+                    scroll_adjust();
+                    $restored_cnt = $restored_cnt + 1;
+                } elsif (length($bak) > 0 && file_exists($bak) == 1) {
+                    my scalar $bdata = Smacs::File::read_all($bak);
+                    if (defined($bdata)) {
+                        buf_save_state();
+                        win_save_state();
+                        buf_new($bn, "");
+                        buf_load_state(buf_count() - 1);
+                        my scalar $bp = Smacs::File::parse_text($bdata);
+                        $BUFFERS->[$BUF_IDX]->{"lines"} = $bp->{"lines"};
+                        $CL = $bp->{"lines"};
+                        $DIRTY = ($bd == 1) ? 1 : 0;
+                        note_buffer_changed();
+                        $CY = $bcy;
+                        $CX = $bcx;
+                        clamp_cursor();
+                        scroll_adjust();
+                        $WINDOWS->[$WIN_IDX]->{"buf_idx"} = $BUF_IDX;
+                        $restored_cnt = $restored_cnt + 1;
+                    }
+                }
+            }
+            $ri = $ri + 1;
+        }
+        if ($restored_cnt > 0) {
+            my int $sidx = buf_find("*scratch*");
+            if ($sidx >= 0 && buf_count() > 1 && ($BUFFERS->[$sidx]->{"dirty"} // 0) == 0 &&
+                scalar(@{$BUFFERS->[$sidx]->{"lines"}}) == 1 && length($BUFFERS->[$sidx]->{"lines"}->[0]) == 0) {
+                kill_buffer_at($sidx, 1);
+            }
+            if ($target_active >= 0 && $target_active < buf_count()) {
+                buf_save_state();
+                buf_load_state($target_active);
+                $WINDOWS->[$WIN_IDX]->{"buf_idx"} = $BUF_IDX;
+            }
+            set_msg("Restored " . $restored_cnt . " buffer(s) from previous session.");
+        }
+        return;
+    }
+    if ((length($payload) > 10 && substr($payload, 0, 10) eq "find-next:") ||
+        (length($payload) > 10 && substr($payload, 0, 10) eq "find-prev:")) {
+        my int $is_prev = (substr($payload, 0, 10) eq "find-prev:") ? 1 : 0;
+        my str $rest = substr($payload, 10);
+        my int $colon = index($rest, ":");
+        if ($colon < 2) { return; }
+        my int $cs = (substr($rest, 0, 1) eq "1") ? 1 : 0;
+        my int $rx = (substr($rest, 1, 1) eq "1") ? 1 : 0;
+        my str $q = substr($rest, $colon + 1);
+        if (length($q) == 0) { return; }
+        if (gui_find_step($q, $cs, $rx, $is_prev) == 1) {
+            set_msg(($is_prev == 1 ? "Prev" : "Next") . " match at line " . ($CY + 1));
+        } else {
+            set_msg("Not found: " . $q);
+        }
+        return;
+    }
+    if (length($payload) > 12 && substr($payload, 0, 12) eq "replace-one:") {
+        if ($HEX_MODE == 1 || $MODE eq "Term" || $MODE eq "Term-Copy" ||
+            $MODE eq "Dired" || $MODE eq "BufferMenu" || $MODE eq "Help" ||
+            $MODE eq "Search" || $MODE eq "GitStatus" || $MODE eq "GitDiff") {
+            set_msg("Buffer is read-only.");
+            return;
+        }
+        my str $rest = substr($payload, 12);
+        my int $colon = index($rest, ":");
+        if ($colon < 2) { return; }
+        my int $cs = (substr($rest, 0, 1) eq "1") ? 1 : 0;
+        my int $rx = (substr($rest, 1, 1) eq "1") ? 1 : 0;
+        my str $qr = substr($rest, $colon + 1);
+        my int $tb = index($qr, "\t");
+        if ($tb < 0) { return; }
+        my str $q = substr($qr, 0, $tb);
+        my str $repl = substr($qr, $tb + 1);
+        if (length($q) == 0) { return; }
+        if ($MSET == 1 && $MY == $CY && $MX < $CX) {
+            my str $line = get_line($CY);
+            my scalar $hit = find_in_line($line, $q, $MX, $cs, $rx, 0);
+            if ($hit->{"pos"} == $MX && $MX + $hit->{"len"} == $CX) {
+                undo_save();
+                my str $bef = ($MX > 0) ? substr($line, 0, $MX) : "";
+                my str $aft = ($CX < length($line)) ? substr($line, $CX) : "";
+                set_line($CY, $bef . $repl . $aft);
+                $CX = $MX + length($repl);
+                $MSET = 0;
+                $SHIFT_MARK = 0;
+                $DIRTY = 1;
+                gui_find_step($q, $cs, $rx, 0);
+                set_msg("Replaced occurrence.");
+                return;
+            }
+        }
+        if (gui_find_step($q, $cs, $rx, 0) == 1) {
+            set_msg("Match selected; click Replace again to replace.");
+        } else {
+            set_msg("Not found: " . $q);
+        }
+        return;
+    }
+    if (length($payload) > 12 && substr($payload, 0, 12) eq "replace-all:") {
+        if ($HEX_MODE == 1 || $MODE eq "Term" || $MODE eq "Term-Copy" ||
+            $MODE eq "Dired" || $MODE eq "BufferMenu" || $MODE eq "Help" ||
+            $MODE eq "Search" || $MODE eq "GitStatus" || $MODE eq "GitDiff") {
+            set_msg("Buffer is not editable.");
+            return;
+        }
+        my str $rest = substr($payload, 12);
+        my int $colon = index($rest, ":");
+        if ($colon < 2) { return; }
+        my int $cs = (substr($rest, 0, 1) eq "1") ? 1 : 0;
+        my int $rx = (substr($rest, 1, 1) eq "1") ? 1 : 0;
+        my str $qr = substr($rest, $colon + 1);
+        my int $tb = index($qr, "\t");
+        if ($tb < 0) { return; }
+        my str $q = substr($qr, 0, $tb);
+        my str $repl = substr($qr, $tb + 1);
+        if (length($q) == 0) { return; }
+
+        my int $cnt = 0;
+        my int $undo_saved = 0;
+        my int $n = line_count();
+        my int $li = 0;
+        while ($li < $n) {
+            my str $line = get_line($li);
+            my str $new_line = $line;
+            my int $line_hits = 0;
+            if ($rx == 1) {
+                my str $pat = ($cs == 1) ? $q : ("(?i)" . $q);
+                $new_line = re::replace_all($line, $pat, $repl);
+                if ($new_line ne $line) { $line_hits = 1; }
+            } else {
+                my str $built = "";
+                my int $p = 0;
+                my int $llen = length($line);
+                while ($p < $llen) {
+                    my scalar $h = find_in_line($line, $q, $p, $cs, 0, 0);
+                    if ($h->{"pos"} < 0) {
+                        $built = $built . substr($line, $p);
+                        last;
+                    }
+                    if ($h->{"pos"} > $p) {
+                        $built = $built . substr($line, $p, $h->{"pos"} - $p);
+                    }
+                    $built = $built . $repl;
+                    $p = $h->{"pos"} + $h->{"len"};
+                    $line_hits = $line_hits + 1;
+                }
+                if ($line_hits > 0) { $new_line = $built; }
+            }
+            if ($line_hits > 0) {
+                if ($undo_saved == 0) {
+                    undo_save();
+                    $undo_saved = 1;
+                }
+                set_line($li, $new_line);
+                $cnt = $cnt + $line_hits;
+                $DIRTY = 1;
+            }
+            $li = $li + 1;
+        }
+        $MSET = 0;
+        $SHIFT_MARK = 0;
+        clamp_cursor();
+        set_msg("Replaced " . $cnt . " match(es).");
+        return;
+    }
+    if (length($payload) > 5 && substr($payload, 0, 5) eq "goto:") {
+        goto_line_spec(substr($payload, 5));
+        return;
+    }
+    if (length($payload) > 3 && substr($payload, 0, 3) eq "mx:") {
+        run_mx_command(substr($payload, 3));
+        return;
+    }
+    if ($payload eq "select-all") {
+        if ($HEX_MODE == 1 || $MODE eq "Term") { return; }
+        $MY = 0;
+        $MX = 0;
+        $CY = line_count() - 1;
+        if ($CY < 0) { $CY = 0; }
+        $CX = length(get_line($CY));
+        $MSET = 1;
+        $SHIFT_MARK = 1;
+        return;
+    }
+    if ($payload eq "select-word") {
+        if ($MODE eq "Search") { search_open_selected(); return; }
+        if ($MODE eq "GitStatus") { git_status_open_selected(0); return; }
+        if ($HEX_MODE == 1 || $MODE eq "Term") { return; }
+        my str $line = get_line($CY);
+        my int $ll = length($line);
+        if ($ll == 0) { return; }
+        my int $pos = $CX;
+        if ($pos >= $ll && $pos > 0) { $pos = u8_prev($line, $pos); }
+        if ($pos >= $ll || is_word_char(u8_char_at($line, $pos)) == 0) { return; }
+        my int $ws = $pos;
+        while ($ws > 0) {
+            my int $pr = u8_prev($line, $ws);
+            if (is_word_char(u8_char_at($line, $pr)) == 0) { last; }
+            $ws = $pr;
+        }
+        my int $we = u8_next($line, $pos);
+        while ($we < $ll && is_word_char(u8_char_at($line, $we)) == 1) {
+            $we = u8_next($line, $we);
+        }
+        $MY = $CY;
+        $MX = $ws;
+        $CX = $we;
+        $MSET = 1;
+        $SHIFT_MARK = 1;
+        return;
+    }
+    if ($payload eq "select-line") {
+        if ($HEX_MODE == 1 || $MODE eq "Term") { return; }
+        $MY = $CY;
+        $MX = 0;
+        $CX = length(get_line($CY));
+        $MSET = 1;
+        $SHIFT_MARK = 1;
+        return;
+    }
+    if ($payload eq "copy") {
+        if ($HEX_MODE == 1 || $MODE eq "Term") { return; }
+        edit_copy_region();
+        return;
+    }
+    if ($payload eq "cut") {
+        if ($HEX_MODE == 1 || $MODE eq "Term" || $MODE eq "Term-Copy" ||
+            $MODE eq "BufferMenu" || $MODE eq "Dired" || $MODE eq "Help" ||
+            $MODE eq "Search" || $MODE eq "GitStatus" || $MODE eq "GitDiff") {
+            set_msg("Buffer is read-only.");
+            return;
+        }
+        edit_kill_region();
+        return;
+    }
+    if ($payload eq "quit-check") {
+        buf_save_state();
+        my int $dirty_cnt = 0;
+        my int $bi = 0;
+        while ($bi < buf_count()) {
+            if (($BUFFERS->[$bi]->{"dirty"} // 0) == 1) {
+                $dirty_cnt = $dirty_cnt + 1;
+            }
+            $bi = $bi + 1;
+        }
+        core::write_fd(1, $E . "]777;dirty:" . $dirty_cnt . chr(7));
+        return;
+    }
+    if ($payload eq "force-quit") {
+        $RUNNING = 0;
+        return;
+    }
+}
+
+func mouse_xy_to_buf(int $rel_y, int $rel_col, int $win_width, int $gutter) scalar {
+    if ($rel_y < 0) { $rel_y = 0; }
+    if ($rel_col < 0) { $rel_col = 0; }
+    my int $text_cols = $win_width - $gutter;
+    if ($text_cols < 1) { $text_cols = 1; }
+    my int $n = line_count();
+    my int $is_wrap = ($WORD_WRAP == 1 && $MODE ne "Term" && $MODE ne "Dired" &&
+                       $MODE ne "BufferMenu" && $HEX_MODE == 0) ? 1 : 0;
+    if ($is_wrap == 0) {
+        my int $ty = $rel_y + $SY;
+        if ($ty < 0) { $ty = 0; }
+        if ($ty >= $n) { $ty = $n - 1; }
+        my int $tcol = $rel_col + $SX;
+        if ($tcol < 0) { $tcol = 0; }
+        return { "cy" => $ty, "cx" => u8_col_to_byte(get_line($ty), $tcol) };
+    }
+    my int $vrow = 0;
+    my int $li = $SY;
+    while ($li < $n) {
+        my str $raw = get_line($li);
+        my str $exp = (length($raw) > 4096) ? expand_tabs(substr($raw, 0, $text_cols * 4)) : expand_tabs($raw);
+        my scalar $segs = wrap_segments($exp, $text_cols);
+        my int $sc = scalar(@$segs);
+        if ($rel_y < $vrow + $sc) {
+            my int $si = $rel_y - $vrow;
+            my scalar $seg = $segs->[$si];
+            my int $tcol = $seg->{"start_col"} + $rel_col;
+            my int $max_c = $seg->{"start_col"} + $seg->{"width"};
+            if ($si < $sc - 1 && $tcol >= $max_c && $max_c > $seg->{"start_col"}) {
+                $tcol = $max_c - 1;
+            }
+            return { "cy" => $li, "cx" => u8_col_to_byte($raw, $tcol) };
+        }
+        $vrow = $vrow + $sc;
+        $li = $li + 1;
+    }
+    my int $ly = $n - 1;
+    if ($ly < 0) { $ly = 0; }
+    return { "cy" => $ly, "cx" => length(get_line($ly)) };
+}
+
+func gui_handle_mouse(str $spec) void {
+    if ($HEX_MODE == 1 || $MODE eq "Term") { return; }
+    my int $cpos = index($spec, ":");
+    if ($cpos < 0) { return; }
+    my str $pstr = substr($spec, 0, $cpos);
+    my str $act = substr($spec, $cpos + 1);
+    my array @parts = split(";", $pstr);
+    if (scalar(@parts) < 3) { return; }
+    my int $btn = core::atoi($parts[0]);
+    my int $col = core::atoi($parts[1]);
+    my int $row = core::atoi($parts[2]);
+
+    # Mouse wheel up (64) / down (65)
+    if ($btn == 64 || $btn == 65) {
+        if ($COMP_ACTIVE == 1) {
+            my int $ct = scalar(@$COMP_LIST);
+            if ($ct > 0) {
+                if ($btn == 64) {
+                    $COMP_IDX = ($COMP_IDX > 0) ? ($COMP_IDX - 1) : ($ct - 1);
+                } else {
+                    $COMP_IDX = ($COMP_IDX + 1 < $ct) ? ($COMP_IDX + 1) : 0;
+                }
+                $COMP_MOVED = 1;
+                comp_scroll_sync();
+                comp_set_status();
+            }
+            return;
+        }
+        my int $vis_rows = win_edit_rows();
+        my int $max_sy = line_count() - $vis_rows;
+        if ($max_sy < 0) { $max_sy = 0; }
+        if ($btn == 64) {
+            $SY = $SY - 3;
+            if ($SY < 0) { $SY = 0; }
+        } else {
+            $SY = $SY + 3;
+            if ($SY > $max_sy) { $SY = $max_sy; }
+        }
+        if ($CY < $SY) { $CY = $SY; }
+        if ($WORD_WRAP == 0 && $CY >= $SY + $vis_rows) { $CY = $SY + $vis_rows - 1; }
+        if ($CY >= line_count()) { $CY = line_count() - 1; }
+        if ($CY < 0) { $CY = 0; }
+        my int $llen = length(get_line($CY));
+        if ($CX > $llen) { $CX = $llen; }
+        return;
+    }
+
+    my int $scr_row = $row - 1;
+    my int $scr_col = $col - 1;
+
+    if (($btn == 0 || $btn == 4) && $act eq "M") {
+        if ($COMP_ACTIVE == 1 && $COMP_POP_VIS > 0 &&
+            $row >= $COMP_POP_ROW && $row < $COMP_POP_ROW + $COMP_POP_VIS &&
+            $col >= $COMP_POP_COL && $col < $COMP_POP_COL + $COMP_POP_W) {
+            my int $clicked_idx = $COMP_SCROLL + ($row - $COMP_POP_ROW);
+            if ($clicked_idx >= 0 && $clicked_idx < scalar(@$COMP_LIST)) {
+                $COMP_IDX = $clicked_idx;
+                comp_accept();
+                return;
+            }
+        }
+        if ($COMP_ACTIVE == 1) { comp_dismiss(); }
+        # Switch to clicked window if in split view
+        my int $target_win = -1;
+        my int $wi = 0;
+        while ($wi < $WIN_COUNT) {
+            my scalar $w = $WINDOWS->[$wi];
+            my int $wt = $w->{"top_row"};
+            my int $wh = $w->{"height"};
+            my int $wl = $w->{"left_col"};
+            my int $ww = $w->{"width"};
+            if ($scr_row >= $wt && $scr_row <= $wt + $wh && $scr_col >= $wl && $scr_col < $wl + $ww) {
+                $target_win = $wi;
+                last;
+            }
+            $wi = $wi + 1;
+        }
+        if ($target_win >= 0 && $target_win != $WIN_IDX) {
+            win_save_state();
+            win_load_state($target_win);
+        }
+        my scalar $aw = $WINDOWS->[$WIN_IDX];
+        my int $wt = $aw->{"top_row"};
+        my int $wh = $aw->{"height"};
+        my int $wl = $aw->{"left_col"};
+        my int $ww = $aw->{"width"};
+        if ($scr_row >= $wt + $wh) { return; }
+
+        if ($btn == 4) {
+            if ($MSET == 0) {
+                $MY = $CY;
+                $MX = $CX;
+                $MSET = 1;
+                $SHIFT_MARK = 1;
+            }
+        } else {
+            $MSET = 0;
+            $SHIFT_MARK = 0;
+        }
+
+        my int $gutter = ($MODE eq "Term" || $MODE eq "Dired" || $MODE eq "BufferMenu") ? 0 : linum_width();
+        my scalar $mapped = mouse_xy_to_buf($scr_row - $wt, $scr_col - $wl - $gutter, $ww, $gutter);
+        $CY = $mapped->{"cy"};
+        $CX = $mapped->{"cx"};
+        return;
+    }
+
+    if ($btn == 32 && $act eq "M") {
+        my scalar $aw = $WINDOWS->[$WIN_IDX];
+        my int $wt = $aw->{"top_row"};
+        my int $wh = $aw->{"height"};
+        my int $wl = $aw->{"left_col"};
+        my int $ww = $aw->{"width"};
+        if ($MSET == 0) {
+            $MY = $CY;
+            $MX = $CX;
+            $MSET = 1;
+            $SHIFT_MARK = 1;
+        }
+        my int $gutter = ($MODE eq "Term" || $MODE eq "Dired" || $MODE eq "BufferMenu") ? 0 : linum_width();
+        my int $rel_y = $scr_row - $wt;
+        if ($rel_y < 0) { $rel_y = 0; }
+        if ($rel_y >= $wh) { $rel_y = $wh - 1; }
+        my scalar $mapped = mouse_xy_to_buf($rel_y, $scr_col - $wl - $gutter, $ww, $gutter);
+        $CY = $mapped->{"cy"};
+        $CX = $mapped->{"cx"};
+        return;
+    }
+}
+
 func handle_key(str $key) void {
     if (length($key) == 0) { return; }
 
@@ -9821,6 +11457,20 @@ func handle_key(str $key) void {
     if ($self_insert == 0) { $INSERT_GROUP = 0; }
     if ($key ne "C-k") { $LAST_KILL = 0; }
 
+    # GUI host APC commands & mouse events
+    if (length($key) > 7 && substr($key, 0, 7) eq "GUICMD:") {
+        my str $gcmd = substr($key, 7);
+        if ($COMP_ACTIVE == 1 && !(length($gcmd) >= 5 && substr($gcmd, 0, 5) eq "comp-")) {
+            comp_dismiss();
+        }
+        gui_handle_cmd($gcmd);
+        return;
+    }
+    if (length($key) > 6 && substr($key, 0, 6) eq "MOUSE:") {
+        gui_handle_mouse(substr($key, 6));
+        return;
+    }
+
     # Hex mode takes over all key handling
     if ($HEX_MODE == 1) {
         hex_handle_key($key);
@@ -9835,43 +11485,56 @@ func handle_key(str $key) void {
 
     # Completion popup active - intercept keys
     if ($COMP_ACTIVE == 1) {
-        if ($key eq "C-n" || $key eq "DOWN") {
-            if ($COMP_IDX < scalar(@$COMP_LIST) - 1) {
+        my int $comp_total = scalar(@$COMP_LIST);
+        if ($key eq "C-n" || $key eq "DOWN" || $key eq "M-TAB") {
+            if ($comp_total > 0) {
                 $COMP_IDX = $COMP_IDX + 1;
-            }
-            my int $max_vis = 8;
-            if ($COMP_IDX >= $COMP_SCROLL + $max_vis) {
-                $COMP_SCROLL = $COMP_IDX - $max_vis + 1;
+                if ($COMP_IDX >= $comp_total) { $COMP_IDX = 0; }
+                $COMP_MOVED = 1;
+                comp_scroll_sync();
+                comp_set_status();
             }
             return;
         }
         if ($key eq "C-p" || $key eq "UP") {
-            if ($COMP_IDX > 0) {
+            if ($comp_total > 0) {
                 $COMP_IDX = $COMP_IDX - 1;
-            }
-            if ($COMP_IDX < $COMP_SCROLL) {
-                $COMP_SCROLL = $COMP_IDX;
+                if ($COMP_IDX < 0) { $COMP_IDX = $comp_total - 1; }
+                $COMP_MOVED = 1;
+                comp_scroll_sync();
+                comp_set_status();
             }
             return;
         }
-        if ($key eq "RET" || $key eq "TAB") {
+        if ($key eq "PGDN" || $key eq "C-v") {
+            if ($comp_total > 0) {
+                $COMP_IDX = $COMP_IDX + 8;
+                if ($COMP_IDX >= $comp_total) { $COMP_IDX = $comp_total - 1; }
+                $COMP_MOVED = 1;
+                comp_scroll_sync();
+                comp_set_status();
+            }
+            return;
+        }
+        if ($key eq "PGUP" || $key eq "M-v") {
+            if ($comp_total > 0) {
+                $COMP_IDX = $COMP_IDX - 8;
+                if ($COMP_IDX < 0) { $COMP_IDX = 0; }
+                $COMP_MOVED = 1;
+                comp_scroll_sync();
+                comp_set_status();
+            }
+            return;
+        }
+        if ($key eq "RET") {
             comp_accept();
             return;
         }
-        if ($key eq "M-TAB") {
-            if ($COMP_IDX < scalar(@$COMP_LIST) - 1) {
-                $COMP_IDX = $COMP_IDX + 1;
-            } else {
-                $COMP_IDX = 0;
-                $COMP_SCROLL = 0;
+        if ($key eq "TAB") {
+            if ($COMP_MOVED == 0 && comp_expand_common() == 1) {
+                return;
             }
-            my int $max_vis = 8;
-            if ($COMP_IDX >= $COMP_SCROLL + $max_vis) {
-                $COMP_SCROLL = $COMP_IDX - $max_vis + 1;
-            }
-            if ($COMP_IDX < $COMP_SCROLL) {
-                $COMP_SCROLL = $COMP_IDX;
-            }
+            comp_accept();
             return;
         }
         if ($key eq "C-g" || $key eq "ESC") {
@@ -9883,13 +11546,23 @@ func handle_key(str $key) void {
             comp_update();
             return;
         }
+        if ($key eq " ") {
+            comp_dismiss();
+            edit_insert(" ");
+            return;
+        }
         if (length($key) == 1) {
             my int $kcode = ord($key);
-            if ($kcode >= 32 && $kcode <= 126) {
+            if ($kcode >= 33 && $kcode <= 126) {
                 edit_insert($key);
                 comp_update();
                 return;
             }
+        }
+        if (length($key) > 1 && core::get_byte($key, 0) >= 128) {
+            edit_insert($key);
+            comp_update();
+            return;
         }
         comp_dismiss();
     }
@@ -9931,7 +11604,7 @@ func handle_key(str $key) void {
     # Interactive *Buffers* menu
     if ($MODE eq "BufferMenu") {
         if (bmenu_handle_key($key) == 1) { return; }
-        if ($key eq "PASTE" || $key eq "TAB" || $key eq "C-j" || $key eq "DEL" ||
+        if ($key eq "PASTE" || $key eq "TAB" || $key eq "M-TAB" || $key eq "C-j" || $key eq "DEL" ||
             $key eq "C-k" || $key eq "C-y" || $key eq "C-w" || $key eq "M-d" ||
             $key eq "M-BACKSPACE" || $key eq "M-q" || $key eq "C-_" || $key eq "M-/" ||
             $self_insert == 1) {
@@ -9944,7 +11617,7 @@ func handle_key(str $key) void {
     # Interactive Dired directory browser
     if ($MODE eq "Dired") {
         if (dired_handle_key($key) == 1) { return; }
-        if ($key eq "PASTE" || $key eq "TAB" || $key eq "C-j" || $key eq "DEL" ||
+        if ($key eq "PASTE" || $key eq "TAB" || $key eq "M-TAB" || $key eq "C-j" || $key eq "DEL" ||
             $key eq "C-k" || $key eq "C-y" || $key eq "C-w" || $key eq "M-d" ||
             $key eq "M-BACKSPACE" || $key eq "M-q" || $key eq "C-_" || $key eq "M-/" ||
             $self_insert == 1) {
@@ -9962,7 +11635,7 @@ func handle_key(str $key) void {
         }
         if ($key eq " ") { move_page_down(); return; }
         if ($key eq "BACKSPACE") { move_page_up(); return; }
-        if ($key eq "PASTE" || $key eq "TAB" || $key eq "C-j" || $key eq "C-d" ||
+        if ($key eq "PASTE" || $key eq "TAB" || $key eq "M-TAB" || $key eq "C-j" || $key eq "C-d" ||
             $key eq "DEL" || $key eq "C-k" || $key eq "C-y" || $key eq "C-w" ||
             $key eq "M-d" || $key eq "M-BACKSPACE" || $key eq "M-q" ||
             $key eq "C-_" || $key eq "M-/" || $self_insert == 1) {
@@ -9972,12 +11645,51 @@ func handle_key(str $key) void {
         }
     }
 
+    # Interactive *Search* results buffer
+    if ($MODE eq "Search") {
+        if (search_handle_key($key) == 1) { return; }
+        if ($key eq "PASTE" || $key eq "TAB" || $key eq "M-TAB" || $key eq "C-j" || $key eq "DEL" ||
+            $key eq "C-k" || $key eq "C-y" || $key eq "C-w" || $key eq "M-d" ||
+            $key eq "M-BACKSPACE" || $key eq "M-q" || $key eq "C-_" || $key eq "M-/" ||
+            $self_insert == 1) {
+            $PASTE_BUF = "";
+            set_msg("Search: RET/o:open g:refresh q:close");
+            return;
+        }
+    }
+
+    # Interactive *Git Status* buffer
+    if ($MODE eq "GitStatus") {
+        if (git_status_handle_key($key) == 1) { return; }
+        if ($key eq "PASTE" || $key eq "TAB" || $key eq "M-TAB" || $key eq "C-j" || $key eq "DEL" ||
+            $key eq "C-k" || $key eq "C-y" || $key eq "C-w" || $key eq "M-d" ||
+            $key eq "M-BACKSPACE" || $key eq "M-q" || $key eq "C-_" || $key eq "M-/" ||
+            $self_insert == 1) {
+            $PASTE_BUF = "";
+            set_msg("Git Status: RET:open d:diff g:refresh q:close");
+            return;
+        }
+    }
+
+    # Interactive *Git Diff* buffer
+    if ($MODE eq "GitDiff") {
+        if (git_diff_handle_key($key) == 1) { return; }
+        if ($key eq "PASTE" || $key eq "TAB" || $key eq "M-TAB" || $key eq "C-j" || $key eq "DEL" ||
+            $key eq "C-k" || $key eq "C-y" || $key eq "C-w" || $key eq "M-d" ||
+            $key eq "M-BACKSPACE" || $key eq "M-q" || $key eq "C-_" || $key eq "M-/" ||
+            $self_insert == 1) {
+            $PASTE_BUF = "";
+            set_msg("Git Diff: g:refresh q:close");
+            return;
+        }
+    }
+
     # Read-only Help viewer shortcuts (*Help*, *About*)
     if ($MODE eq "Help") {
         if ($key eq "q") { cmd_kill_buffer(); return; }
         if ($key eq " ") { move_page_down(); return; }
         if ($key eq "BACKSPACE") { move_page_up(); return; }
-        if ($key eq "PASTE" || $key eq "RET" || $key eq "TAB" || $key eq "C-j" ||
+        if ($key eq "PASTE" || $key eq "RET" || $key eq "TAB" || $key eq "M-TAB" || $key eq "C-j" ||
             $key eq "C-d" || $key eq "DEL" || $key eq "C-k" || $key eq "C-y" ||
             $key eq "C-w" || $key eq "M-d" || $key eq "M-BACKSPACE" || $key eq "M-q" ||
             $key eq "C-_" || $key eq "M-/" || ($key eq "C-o" && $WIN_COUNT <= 1) ||
@@ -10036,8 +11748,8 @@ func handle_key(str $key) void {
 
     # Alt/Meta and Ctrl+Arrow keys
     if ($key eq "M-v") { clear_shift_select(); move_page_up(); return; }
-    if ($key eq "M-f" || $key eq "M-RIGHT" || $key eq "C-RIGHT") { clear_shift_select(); move_forward_word(); return; }
-    if ($key eq "M-b" || $key eq "M-LEFT" || $key eq "C-LEFT") { clear_shift_select(); move_backward_word(); return; }
+    if ($key eq "M-f" || $key eq "M-F" || $key eq "M-RIGHT" || $key eq "C-RIGHT") { clear_shift_select(); move_forward_word(); return; }
+    if ($key eq "M-b" || $key eq "M-B" || $key eq "M-LEFT" || $key eq "C-LEFT") { clear_shift_select(); move_backward_word(); return; }
     if ($key eq "M-UP" || $key eq "C-UP") { clear_shift_select(); move_backward_paragraph(); return; }
     if ($key eq "M-DOWN" || $key eq "C-DOWN") { clear_shift_select(); move_forward_paragraph(); return; }
     if ($key eq "M-<") { clear_shift_select(); move_buf_start(); return; }
@@ -10074,13 +11786,38 @@ func handle_key(str $key) void {
     # Special keys
     if ($key eq "BACKSPACE") { edit_backspace(); return; }
     if ($key eq "RET") { edit_newline(); return; }
-    if ($key eq "TAB") { edit_tab(); return; }
+    if ($key eq "TAB") {
+        if ($COMP_MODE == 1 && $COMP_SMART_TAB == 1 && $MSET == 0 && $CX > 0) {
+            my str $tline = get_line($CY);
+            if ($CX <= length($tline)) {
+                my int $pb = core::get_byte($tline, $CX - 1);
+                my int $can_smart = 0;
+                if (Smacs::Complete::is_word_byte($pb) == 1 || $pb == 46) {
+                    $can_smart = 1;
+                } elsif ($pb == 58 && $CX >= 2 && core::get_byte($tline, $CX - 2) == 58) {
+                    $can_smart = 1;
+                } elsif ($pb == 62 && $CX >= 2 && core::get_byte($tline, $CX - 2) == 45) {
+                    $can_smart = 1;
+                }
+                if ($can_smart == 1 && comp_start_impl(1) == 1) {
+                    return;
+                }
+            }
+        }
+        edit_tab();
+        return;
+    }
 
     # Printable characters
     if (length($key) == 1) {
         my int $code = ord($key);
         if ($code >= 32 && $code <= 126) {
             edit_insert($key);
+            if ($COMP_MODE == 1 && $COMP_AUTO == 1) {
+                if (Smacs::Complete::is_word_byte($code) == 1 || $code == 58 || $code == 46 || $code == 62) {
+                    comp_auto_trigger();
+                }
+            }
             return;
         }
     }
@@ -10089,6 +11826,9 @@ func handle_key(str $key) void {
     if (length($key) > 1) {
         if (core::get_byte($key, 0) >= 128) {
             edit_insert($key);
+            if ($COMP_MODE == 1 && $COMP_AUTO == 1) {
+                comp_auto_trigger();
+            }
             return;
         }
     }
@@ -10165,6 +11905,7 @@ func main() int {
     $SYN_BASE_MAP = {};
     $COMP_ACTIVE = 0;
     $COMP_LIST = [];
+    $COMP_KINDS = [];
     $COMP_IDX = 0;
     $COMP_PREFIX = "";
     $COMP_ROW = 0;
@@ -10173,6 +11914,31 @@ func main() int {
     $COMP_DEFS = {};
     $COMP_DIR = "";
     $COMP_MODE = 0;
+    $COMP_SMART_TAB = 1;
+    $COMP_AUTO = 0;
+    $COMP_MIN_CHARS = 2;
+    $COMP_MOVED = 0;
+    $COMP_IS_MEMBER = 0;
+    $GUI_MODE = 0;
+    if (core::getenv("SMACS_GUI") eq "1") { $GUI_MODE = 1; }
+    $LAST_WIN_TITLE = "";
+    $LAST_GUI_STATE = "";
+    $LAST_GUI_SCROLL = "";
+    $LAST_GUI_TABS = "";
+    $LAST_GUI_FILE = "";
+    $LAST_GUI_COMP = "";
+    $WORD_WRAP = 0;
+    $GIT_GUTTER = 1;
+    $GIT_BRANCH = "";
+    $GIT_MARKS = {};
+    $COMP_POP_ROW = 0;
+    $COMP_POP_COL = 0;
+    $COMP_POP_W = 0;
+    $COMP_POP_VIS = 0;
+    $SEARCH_RESULTS = [];
+    $SEARCH_DIR = "";
+    $SEARCH_QUERY = "";
+    $GIT_VIEW_DIR = "";
     $HEX_MODE = 0;
     $HEX_BYTE_POS = 0;
     $HEX_IN_ASCII = 0;
@@ -10217,7 +11983,7 @@ func main() int {
                 return 2;
             }
             $ci = $ci + 1;
-        } elsif ($arg eq "--large" || $arg eq "-L" || $arg eq "--completion-mode" || is_plus_line_arg($arg) == 1) {
+        } elsif ($arg eq "--large" || $arg eq "-L" || $arg eq "--completion-mode" || $arg eq "--completion-auto" || $arg eq "--gui" || is_plus_line_arg($arg) == 1) {
             # valid option / +LINE[:COL]
         } elsif (length($arg) > 0 && substr($arg, 0, 1) eq "-") {
             say(STDERR, "smacs: unknown option: " . $arg);
@@ -10242,7 +12008,9 @@ func main() int {
             say("  --chunk-size SIZE       Set Large File Mode chunk size (default 1M)");
             say("  --syntax FILE.vim       Load a vim syntax highlighting file");
             say("  --complete FILE.complete  Load a completion definition file");
-            say("  --completion-mode       Enable code completion (M-TAB)");
+            say("  --completion-mode       Enable code completion (M-TAB / smart TAB)");
+            say("  --completion-auto       Enable auto-popup code completion while typing");
+            say("  --gui                   Enable GUI host integration (OSC/APC/SGR mouse)");
             say("  --                      Treat remaining arguments as filenames");
             say("");
             say("Configuration:");
@@ -10353,6 +12121,11 @@ func main() int {
                 $positional_only = 1;
             } elsif ($positional_only == 0 && $path eq "--completion-mode") {
                 $COMP_MODE = 1;
+            } elsif ($positional_only == 0 && $path eq "--completion-auto") {
+                $COMP_MODE = 1;
+                $COMP_AUTO = 1;
+            } elsif ($positional_only == 0 && $path eq "--gui") {
+                $GUI_MODE = 1;
             } elsif ($positional_only == 0 && ($path eq "--large" || $path eq "-L")) {
                 $FORCE_LARGE_OPEN = 1;
             } elsif ($positional_only == 0 && $path eq "--chunk-size" && $i + 1 < $argc) {

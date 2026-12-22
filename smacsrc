@@ -7,6 +7,8 @@ tab-width = 4
 indent-tabs-mode = off
 fill-column = 70
 which-function-mode = on
+# word-wrap = off
+# git-gutter = on
 
 # Syntax highlighting (vim-style syntax files)
 # Installed to /usr/local/share/smacs/syntax by default
@@ -16,6 +18,9 @@ syntax-dir = /usr/local/share/smacs/syntax
 # Installed to /usr/local/share/smacs/complete by default
 complete-dir = /usr/local/share/smacs/complete
 completion-mode = off
+completion-smart-tab = on
+completion-auto = off
+completion-min-chars = 2
 
 # Large File Mode (streamed chunks for multi-MB/GB files without slurping into RAM)
 # Set large-file-threshold = 0 to disable automatic activation

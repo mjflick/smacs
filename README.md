@@ -31,6 +31,8 @@ is `key = value`, one per line. Lines starting with `#` are comments.
 | Key | Values | Default | Description |
 |-----|--------|---------|-------------|
 | `line-numbers` | `on`/`off` | `off` | Show line numbers |
+| `word-wrap` | `on`/`off` | `off` | Soft visual word wrap |
+| `git-gutter` | `on`/`off` | `on` | Show git diff markers in gutter and branch in status bar (skipped automatically on files >2 MB or systems without git) |
 | `tab-width` | 1-16 | 4 | Spaces per tab stop |
 | `indent-tabs-mode` | `on`/`off` | `off` | Use real tabs instead of spaces |
 | `fill-column` | 1-1000 | 70 | Column width for M-q fill-paragraph |
@@ -40,7 +42,10 @@ is `key = value`, one per line. Lines starting with `#` are comments.
 | `vim-syntax` | path | - | Load a single vim syntax file |
 | `syntax-dir` | path | - | Load all vim syntax files from a directory |
 | `syntax-ext` | ext:lang | - | Map a file extension to a language |
-| `completion-mode` | `on`/`off` | `off` | Enable code completion (M-TAB) |
+| `completion-mode` | `on`/`off` | `off` | Enable code completion (`M-TAB` / smart `TAB`) |
+| `completion-smart-tab` | `on`/`off` | `on` | Allow `TAB` after identifiers/operators to trigger completion when `completion-mode` is on |
+| `completion-auto` | `on`/`off` | `off` | Automatically open completion popup while typing |
+| `completion-min-chars` | 1-10 | `2` | Minimum prefix length before auto-popup opens |
 | `complete-dir` | path | `~/.smacs/complete` | Directory of `.complete` autocomplete files |
 | `large-file-threshold` | size (`16M`, `0`) | `16M` | Auto-enable Large File Mode at/above size (`0` disables) |
 | `large-file-chunk-size` | size (`1M`, `4M`) | `1M` | Chunk window size in Large File Mode |
@@ -66,14 +71,20 @@ complete-dir = ~/.smacs/complete
 
 ## Code Completion
 
-smacs provides prefix-based code completion triggered by `M-TAB` (Alt+Tab).
-Completion mode is off by default -- enable it with `M-x completion-mode`.
+smacs provides ranked, context-aware code completion triggered by `M-TAB`
+(Alt+Tab), smart `TAB` after identifiers/operators, or optional auto-popup
+while typing. Completion mode is off by default -- enable it with
+`M-x completion-mode`, `--completion-mode`, or `completion-mode = on` in
+`~/.smacsrc` (use `M-x completion-auto-mode` or `--completion-auto` for
+automatic popups while typing).
 
-Candidates come from three sources (in priority order):
+Candidates are ranked by match quality (exact prefix, case-insensitive prefix,
+then fuzzy subsequence), source priority, and proximity to the cursor from:
 
-1. **Language definition files** -- `.complete` files in the `complete-dir`
-2. **Syntax keywords** -- from built-in highlighting and loaded vim syntax files
-3. **Buffer words** -- identifiers from all open buffers
+1. **Buffer declarations** -- functions, variables, classes, structs, and macros (including `func`/`fn`/`sub`/`def`/`function`, `my`/`our`/`local`/`const`/`let`/`var`, `class`/`struct`/`enum`, `#define`, and C-style signatures), scanning outward from the cursor line
+2. **Language definition files** -- `.complete` files in the `complete-dir`
+3. **Syntax keywords** -- from built-in highlighting and loaded vim syntax files
+4. **Buffer words** -- identifiers from the current and other open buffers
 
 ### Completion Definition Files
 
@@ -90,28 +101,33 @@ method: new isa can
 ```
 
 Each line has a category followed by a colon and space-separated words.
-Categories are for organization -- all words are merged into the candidate
-list. Multiple lines with the same category are combined.
+Categories are shown as badges (e.g. `[kw]`, `[type]`, `[fn]`, `[meth]`)
+in the completion popup. Multiple lines with the same category are combined.
 
 The language name is derived from the filename: `strada.complete` provides
 completions when editing `.strada` files, `c.complete` for `.c` files, etc.
 
 ### Using Completion
 
-1. Type the beginning of a word
-2. Press `M-TAB` (or `ESC` then `TAB`)
+1. Type the beginning of a word (or a member operator like `->` or `.`)
+2. Press `M-TAB` (or `ESC` then `TAB`), or `TAB` when `completion-smart-tab` is enabled
 3. If one match: inserted immediately
-4. If multiple: a popup menu appears
-   - `C-n` / `DOWN` -- next candidate
-   - `C-p` / `UP` -- previous candidate
-   - `RET` / `TAB` -- accept selection
+4. If multiple: a popup menu appears with kind badges, a match counter, and a scrollbar
+   - `C-n` / `DOWN` / `M-TAB` -- next candidate (wraps around)
+   - `C-p` / `UP` -- previous candidate (wraps around)
+   - `PGDN` / `C-v` and `PGUP` / `M-v` -- page down/up
+   - `TAB` -- expand longest common prefix (or accept if already expanded / navigated)
+   - `RET` -- accept selection
    - `ESC` / `C-g` -- dismiss
-   - Continue typing to narrow the list
+   - Continue typing (or `Backspace`) to narrow or widen the list
 
-Completion is context-aware: it handles `$variable` names, `core::` namespaced
-functions, and `->` method calls.
+Completion is context-aware: it handles `$variable`/`@array`/`%hash` sigils,
+`core::` namespaced functions, `#` preprocessor directives (C/C++/Shell),
+hyphenated identifiers (CSS/HTML/Lisp), and `->`/`.` member calls (prioritizing
+`method:` definitions and function signatures).
 
-Use `M-x reload-completions` to reload definition files after editing them.
+Use `M-x reload-completions` to reload definition files after editing them,
+or `M-x load-completions` to load a `.complete` file interactively.
 
 ## Syntax Highlighting
 
@@ -288,7 +304,10 @@ restores the original cursor position.
 `untabify`, `indent-tabs-mode`, `fill-paragraph`, `set-fill-column`,
 `count-words`, `count-lines`, `revert-buffer`, `set-syntax`,
 `load-vim-syntax`, `what-cursor-position`, `line-numbers-mode`,
-`which-function-mode`, `hex-mode`
+`which-function-mode`, `hex-mode`, `completion-mode`,
+`completion-auto-mode`, `completion-smart-tab-mode`, `load-completions`,
+`reload-completions`, `visual-line-mode`, `word-wrap-mode`, `rgrep`,
+`project-search`, `git-status`, `git-diff`, `git-gutter-mode`
 
 ### Interactive Buffer List (`*Buffers*`) & Dired
 

@@ -1,0 +1,349 @@
+package Smacs::Markdown;
+
+# Pure-Strada Markdown-to-HTML converter for live preview in WKWebView.
+
+func escape_html(str $s) str {
+    my str $out = "";
+    my int $i = 0;
+    my int $len = length($s);
+    while ($i < $len) {
+        my str $ch = substr($s, $i, 1);
+        if ($ch eq "&") { $out = $out . "&amp;"; }
+        elsif ($ch eq "<") { $out = $out . "&lt;"; }
+        elsif ($ch eq ">") { $out = $out . "&gt;"; }
+        elsif ($ch eq "\"") { $out = $out . "&quot;"; }
+        else { $out = $out . $ch; }
+        $i = $i + 1;
+    }
+    return $out;
+}
+
+func safe_href(str $url) str {
+    my str $u = trim($url);
+    my str $lu = lc($u);
+    if (index($lu, "javascript:") == 0 || index($lu, "data:") == 0 || index($lu, "vbscript:") == 0) {
+        return "#";
+    }
+    return escape_html($u);
+}
+
+func render_inline(str $raw) str {
+    my str $out = "";
+    my int $i = 0;
+    my int $len = length($raw);
+    while ($i < $len) {
+        my str $ch = substr($raw, $i, 1);
+
+        # Inline code `...`
+        if ($ch eq "`") {
+            my int $end = index($raw, "`", $i + 1);
+            if ($end > $i) {
+                $out = $out . "<code>" . escape_html(substr($raw, $i + 1, $end - $i - 1)) . "</code>";
+                $i = $end + 1;
+                next;
+            }
+        }
+
+        # Link [text](url)
+        if ($ch eq "[") {
+            my int $rb = index($raw, "]", $i + 1);
+            if ($rb > $i && $rb + 1 < $len && substr($raw, $rb + 1, 1) eq "(") {
+                my int $rp = index($raw, ")", $rb + 2);
+                if ($rp > $rb + 1) {
+                    my str $ltxt = substr($raw, $i + 1, $rb - $i - 1);
+                    my str $lurl = substr($raw, $rb + 2, $rp - $rb - 2);
+                    $out = $out . "<a href=\"" . safe_href($lurl) . "\">" . render_inline($ltxt) . "</a>";
+                    $i = $rp + 1;
+                    next;
+                }
+            }
+        }
+
+        # Bold **...**
+        if ($i + 1 < $len && substr($raw, $i, 2) eq "**") {
+            my int $end = index($raw, "**", $i + 2);
+            if ($end > $i + 2) {
+                $out = $out . "<strong>" . render_inline(substr($raw, $i + 2, $end - $i - 2)) . "</strong>";
+                $i = $end + 2;
+                next;
+            }
+        }
+
+        # Strikethrough ~~...~~
+        if ($i + 1 < $len && substr($raw, $i, 2) eq "~~") {
+            my int $end = index($raw, "~~", $i + 2);
+            if ($end > $i + 2) {
+                $out = $out . "<del>" . render_inline(substr($raw, $i + 2, $end - $i - 2)) . "</del>";
+                $i = $end + 2;
+                next;
+            }
+        }
+
+        # Italic *...*
+        if ($ch eq "*") {
+            my int $end = index($raw, "*", $i + 1);
+            if ($end > $i + 1) {
+                $out = $out . "<em>" . render_inline(substr($raw, $i + 1, $end - $i - 1)) . "</em>";
+                $i = $end + 1;
+                next;
+            }
+        }
+
+        if ($ch eq "&") { $out = $out . "&amp;"; }
+        elsif ($ch eq "<") { $out = $out . "&lt;"; }
+        elsif ($ch eq ">") { $out = $out . "&gt;"; }
+        elsif ($ch eq "\"") { $out = $out . "&quot;"; }
+        else { $out = $out . $ch; }
+        $i = $i + 1;
+    }
+    return $out;
+}
+
+func is_hr_line(str $tr) int {
+    if (length($tr) < 3) { return 0; }
+    my str $fc = substr($tr, 0, 1);
+    if ($fc ne "-" && $fc ne "*" && $fc ne "_") { return 0; }
+    my int $cnt = 0;
+    my int $i = 0;
+    while ($i < length($tr)) {
+        my str $c = substr($tr, $i, 1);
+        if ($c eq $fc) { $cnt = $cnt + 1; }
+        elsif ($c ne " ") { return 0; }
+        $i = $i + 1;
+    }
+    return ($cnt >= 3) ? 1 : 0;
+}
+
+func ordered_list_start(str $tr) int {
+    my int $i = 0;
+    my int $len = length($tr);
+    while ($i < $len) {
+        my int $b = core::get_byte($tr, $i);
+        if ($b >= 48 && $b <= 57) { $i = $i + 1; }
+        else { last; }
+    }
+    if ($i > 0 && $i + 1 < $len && substr($tr, $i, 2) eq ". ") {
+        return $i + 2;
+    }
+    return -1;
+}
+
+func parse_table_cells(str $tr) scalar {
+    my str $s = $tr;
+    if (length($s) > 0 && substr($s, 0, 1) eq "|") { $s = substr($s, 1); }
+    if (length($s) > 0 && substr($s, length($s) - 1, 1) eq "|") { $s = substr($s, 0, length($s) - 1); }
+    my array @parts = split("\\|", $s, -1);
+    my scalar $cells = [];
+    my int $i = 0;
+    while ($i < scalar(@parts)) {
+        push(@$cells, trim($parts[$i]));
+        $i = $i + 1;
+    }
+    return $cells;
+}
+
+func is_table_sep(str $tr) int {
+    if (index($tr, "|") < 0 || index($tr, "-") < 0) { return 0; }
+    my int $i = 0;
+    while ($i < length($tr)) {
+        my str $c = substr($tr, $i, 1);
+        if ($c ne "|" && $c ne "-" && $c ne ":" && $c ne " ") { return 0; }
+        $i = $i + 1;
+    }
+    return 1;
+}
+
+func to_html(str $md, int $is_dark) str {
+    my array @lines = split("\n", $md, -1);
+    my int $n = scalar(@lines);
+    my str $body = "";
+    my int $in_code = 0;
+    my str $code_buf = "";
+    my int $list_mode = 0; # 0=none, 1=ul, 2=ol
+    my int $in_quote = 0;
+    my int $in_para = 0;
+    my str $para_buf = "";
+
+    my int $i = 0;
+    while ($i < $n) {
+        my str $line = $lines[$i];
+        my int $llen = length($line);
+        if ($llen > 0 && substr($line, $llen - 1, 1) eq "\r") {
+            $line = substr($line, 0, $llen - 1);
+        }
+        my str $tr = trim($line);
+
+        # Fenced code block ```
+        if (length($tr) >= 3 && substr($tr, 0, 3) eq "```") {
+            if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; $in_para = 0; $para_buf = ""; }
+            if ($list_mode == 1) { $body = $body . "</ul>\n"; $list_mode = 0; }
+            elsif ($list_mode == 2) { $body = $body . "</ol>\n"; $list_mode = 0; }
+            if ($in_quote == 1) { $body = $body . "</blockquote>\n"; $in_quote = 0; }
+            if ($in_code == 0) {
+                $in_code = 1;
+                $code_buf = "";
+            } else {
+                $in_code = 0;
+                $body = $body . "<pre><code>" . escape_html($code_buf) . "</code></pre>\n";
+                $code_buf = "";
+            }
+            $i = $i + 1;
+            next;
+        }
+        if ($in_code == 1) {
+            $code_buf = $code_buf . $line . "\n";
+            $i = $i + 1;
+            next;
+        }
+
+        # Blank line
+        if (length($tr) == 0) {
+            if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; $in_para = 0; $para_buf = ""; }
+            if ($list_mode == 1) { $body = $body . "</ul>\n"; $list_mode = 0; }
+            elsif ($list_mode == 2) { $body = $body . "</ol>\n"; $list_mode = 0; }
+            if ($in_quote == 1) { $body = $body . "</blockquote>\n"; $in_quote = 0; }
+            $i = $i + 1;
+            next;
+        }
+
+        # Headings #..######
+        if (substr($tr, 0, 1) eq "#") {
+            my int $lvl = 0;
+            while ($lvl < 6 && $lvl < length($tr) && substr($tr, $lvl, 1) eq "#") { $lvl = $lvl + 1; }
+            if ($lvl >= 1 && $lvl < length($tr) && substr($tr, $lvl, 1) eq " ") {
+                if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; $in_para = 0; $para_buf = ""; }
+                if ($list_mode == 1) { $body = $body . "</ul>\n"; $list_mode = 0; }
+                elsif ($list_mode == 2) { $body = $body . "</ol>\n"; $list_mode = 0; }
+                if ($in_quote == 1) { $body = $body . "</blockquote>\n"; $in_quote = 0; }
+                my str $htxt = trim(substr($tr, $lvl + 1));
+                $body = $body . "<h" . $lvl . ">" . render_inline($htxt) . "</h" . $lvl . ">\n";
+                $i = $i + 1;
+                next;
+            }
+        }
+
+        # Horizontal rule
+        if (is_hr_line($tr) == 1) {
+            if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; $in_para = 0; $para_buf = ""; }
+            if ($list_mode == 1) { $body = $body . "</ul>\n"; $list_mode = 0; }
+            elsif ($list_mode == 2) { $body = $body . "</ol>\n"; $list_mode = 0; }
+            if ($in_quote == 1) { $body = $body . "</blockquote>\n"; $in_quote = 0; }
+            $body = $body . "<hr />\n";
+            $i = $i + 1;
+            next;
+        }
+
+        # Table (header + separator)
+        if (index($tr, "|") >= 0 && $i + 1 < $n && is_table_sep(trim($lines[$i + 1])) == 1) {
+            if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; $in_para = 0; $para_buf = ""; }
+            if ($list_mode == 1) { $body = $body . "</ul>\n"; $list_mode = 0; }
+            elsif ($list_mode == 2) { $body = $body . "</ol>\n"; $list_mode = 0; }
+            if ($in_quote == 1) { $body = $body . "</blockquote>\n"; $in_quote = 0; }
+            my scalar $hdrs = parse_table_cells($tr);
+            $body = $body . "<table><thead><tr>";
+            my int $hi = 0;
+            while ($hi < scalar(@$hdrs)) {
+                $body = $body . "<th>" . render_inline($hdrs->[$hi]) . "</th>";
+                $hi = $hi + 1;
+            }
+            $body = $body . "</tr></thead><tbody>\n";
+            $i = $i + 2;
+            while ($i < $n) {
+                my str $rtr = trim($lines[$i]);
+                if (length($rtr) == 0 || index($rtr, "|") < 0) { last; }
+                my scalar $cells = parse_table_cells($rtr);
+                $body = $body . "<tr>";
+                my int $ci = 0;
+                while ($ci < scalar(@$cells)) {
+                    $body = $body . "<td>" . render_inline($cells->[$ci]) . "</td>";
+                    $ci = $ci + 1;
+                }
+                $body = $body . "</tr>\n";
+                $i = $i + 1;
+            }
+            $body = $body . "</tbody></table>\n";
+            next;
+        }
+
+        # Blockquote >
+        if (substr($tr, 0, 1) eq ">") {
+            if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; $in_para = 0; $para_buf = ""; }
+            if ($list_mode == 1) { $body = $body . "</ul>\n"; $list_mode = 0; }
+            elsif ($list_mode == 2) { $body = $body . "</ol>\n"; $list_mode = 0; }
+            if ($in_quote == 0) { $body = $body . "<blockquote>"; $in_quote = 1; }
+            else { $body = $body . "<br />"; }
+            my str $qt = trim(substr($tr, 1));
+            $body = $body . render_inline($qt) . "\n";
+            $i = $i + 1;
+            next;
+        }
+        if ($in_quote == 1) { $body = $body . "</blockquote>\n"; $in_quote = 0; }
+
+        # Unordered list
+        if (length($tr) >= 2 && (substr($tr, 0, 2) eq "- " || substr($tr, 0, 2) eq "* " || substr($tr, 0, 2) eq "+ ")) {
+            if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; $in_para = 0; $para_buf = ""; }
+            if ($list_mode == 2) { $body = $body . "</ol>\n"; $list_mode = 0; }
+            if ($list_mode == 0) { $body = $body . "<ul>\n"; $list_mode = 1; }
+            my str $item = trim(substr($tr, 2));
+            if (length($item) >= 4 && (substr($item, 0, 4) eq "[ ] " || substr($item, 0, 4) eq "[x] " || substr($item, 0, 4) eq "[X] ")) {
+                my str $chk = (substr($item, 1, 1) eq " ") ? "" : " checked=\"checked\"";
+                $body = $body . "<li class=\"task\"><input type=\"checkbox\" disabled=\"disabled\"" . $chk . " /> " . render_inline(substr($item, 4)) . "</li>\n";
+            } else {
+                $body = $body . "<li>" . render_inline($item) . "</li>\n";
+            }
+            $i = $i + 1;
+            next;
+        }
+
+        # Ordered list
+        my int $ol_off = ordered_list_start($tr);
+        if ($ol_off > 0) {
+            if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; $in_para = 0; $para_buf = ""; }
+            if ($list_mode == 1) { $body = $body . "</ul>\n"; $list_mode = 0; }
+            if ($list_mode == 0) { $body = $body . "<ol>\n"; $list_mode = 2; }
+            $body = $body . "<li>" . render_inline(trim(substr($tr, $ol_off))) . "</li>\n";
+            $i = $i + 1;
+            next;
+        }
+
+        if ($list_mode == 1) { $body = $body . "</ul>\n"; $list_mode = 0; }
+        elsif ($list_mode == 2) { $body = $body . "</ol>\n"; $list_mode = 0; }
+
+        if ($in_para == 1) {
+            $para_buf = $para_buf . " " . $tr;
+        } else {
+            $in_para = 1;
+            $para_buf = $tr;
+        }
+        $i = $i + 1;
+    }
+
+    if ($in_code == 1) { $body = $body . "<pre><code>" . escape_html($code_buf) . "</code></pre>\n"; }
+    if ($in_para == 1) { $body = $body . "<p>" . render_inline($para_buf) . "</p>\n"; }
+    if ($list_mode == 1) { $body = $body . "</ul>\n"; }
+    elsif ($list_mode == 2) { $body = $body . "</ol>\n"; }
+    if ($in_quote == 1) { $body = $body . "</blockquote>\n"; }
+
+    my str $bg = ($is_dark == 1) ? "#151921" : "#fcfcfa";
+    my str $fg = ($is_dark == 1) ? "#e2e8f0" : "#1e293b";
+    my str $muted = ($is_dark == 1) ? "#94a3b8" : "#64748b";
+    my str $code_bg = ($is_dark == 1) ? "#1e2430" : "#f1f5f9";
+    my str $border = ($is_dark == 1) ? "#2d3545" : "#e2e8f0";
+    my str $accent = ($is_dark == 1) ? "#38bdf8" : "#0284c7";
+
+    my str $css = "body { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; "
+        . "background: " . $bg . "; color: " . $fg . "; line-height: 1.6; padding: 20px 24px; margin: 0; font-size: 14px; } "
+        . "h1,h2,h3,h4 { margin-top: 1.2em; margin-bottom: 0.45em; border-bottom: 1px solid " . $border . "; padding-bottom: 4px; } "
+        . "a { color: " . $accent . "; } "
+        . "code { font-family: Menlo, 'SF Mono', monospace; background: " . $code_bg . "; padding: 2px 5px; border-radius: 4px; font-size: 12.5px; } "
+        . "pre { background: " . $code_bg . "; padding: 12px 14px; border-radius: 6px; overflow-x: auto; border: 1px solid " . $border . "; } "
+        . "pre code { background: transparent; padding: 0; } "
+        . "blockquote { border-left: 3px solid " . $accent . "; margin: 10px 0; padding: 4px 12px; color: " . $muted . "; } "
+        . "hr { border: none; border-top: 1px solid " . $border . "; margin: 16px 0; } "
+        . "table { border-collapse: collapse; margin: 12px 0; width: 100%; } "
+        . "th, td { border: 1px solid " . $border . "; padding: 6px 10px; text-align: left; } "
+        . "th { background: " . $code_bg . "; } "
+        . "li.task { list-style: none; margin-left: -18px; }";
+
+    return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>" . $css . "</style></head><body>" . $body . "</body></html>";
+}

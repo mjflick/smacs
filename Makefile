@@ -44,4 +44,7 @@ uninstall:
 	rm -rf $(DESTDIR)$(DATADIR)
 	rm -f $(DESTDIR)$(CONFDIR)/smacsrc
 
-.PHONY: all debug clean install uninstall
+.PHONY: all debug clean install uninstall macos
+
+macos:
+	$(MAKE) -C macos all

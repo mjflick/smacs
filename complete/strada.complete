@@ -21,7 +21,6 @@ builtin: chr ord sprintf printf keys values exists delete each
 builtin: ref tie untie tied select defined wantarray
 builtin: match replace replace_all lc uc lcfirst ucfirst trim
 builtin: scalar abs int hex oct
-builtin: undo_save
 
 # Core namespace functions
 core: core::open core::close core::read core::write core::seek core::tell

@@ -3,7 +3,7 @@ smacs(1) -- lightweight Emacs-like text editor
 # SYNOPSIS
 
 `smacs` [*file* ...]
-`smacs` [`-L` | `--large`] [`--chunk-size` *size*] [*file* ...]
+`smacs` [`-L` | `--large`] [`--chunk-size` *size*] [`--completion-mode`] [`--completion-auto`] [*file* ...]
 `smacs` [`--syntax` *file.vim*] [*file* ...]
 
 # DESCRIPTION
@@ -26,6 +26,15 @@ incremental search, syntax highlighting, and a hex editing mode.
 
 `--chunk-size` *size*
 : Set chunk window size for Large File Mode (e.g. `512K`, `1M`, `4M`). Default: `1M`.
+
+`--completion-mode`
+: Enable code completion (`M-TAB` / smart `TAB`).
+
+`--completion-auto`
+: Enable code completion with automatic popup while typing.
+
+`--complete` *file.complete*
+: Load a `.complete` completion definition file.
 
 # CONFIGURATION
 
@@ -62,8 +71,18 @@ comments. Tilde (`~`) is expanded to `$HOME` in paths.
 ## Code Completion Options
 
 `completion-mode` = `on` | `off`
-: Enable code completion via `M-TAB`. Default: `off`. Can also be
-  toggled at runtime with `M-x completion-mode`.
+: Enable code completion via `M-TAB` / smart `TAB`. Default: `off`. Can also
+  be toggled at runtime with `M-x completion-mode`.
+
+`completion-smart-tab` = `on` | `off`
+: Allow `TAB` after identifiers/operators to trigger completion when
+  `completion-mode` is enabled. Default: `on`.
+
+`completion-auto` = `on` | `off`
+: Automatically open the completion popup while typing. Default: `off`.
+
+`completion-min-chars` = *N*
+: Minimum prefix characters before auto-popup triggers (1-10). Default: `2`.
 
 `complete-dir` = *path*
 : Directory containing `.complete` definition files. Each file is named
@@ -172,9 +191,11 @@ comments. Tilde (`~`) is expanded to `$HOME` in paths.
 : Undo.
 
 `M-TAB`
-: Code completion (requires completion-mode to be enabled). Shows a popup
-  of matching candidates. Navigate with `C-n`/`C-p`, accept with
-  `RET`/`TAB`, dismiss with `ESC`/`C-g`.
+: Code completion (requires `completion-mode` to be enabled). Shows a
+  ranked popup with kind badges, match count, and scrollbar. Navigate with
+  `C-n`/`C-p`/`PGUP`/`PGDN`, expand common prefix with `TAB`, accept with
+  `RET`/`TAB`, dismiss with `ESC`/`C-g`. When `completion-smart-tab` is on,
+  `TAB` after an identifier or `->`/`.`/`::` also triggers completion.
 
 ## Search & Replace
 
@@ -273,7 +294,10 @@ comments. Tilde (`~`) is expanded to `$HOME` in paths.
 `line-numbers-mode`, `which-function-mode`, `dired`, `dired-jump`,
 `buffer-menu`, `create-terminal`, `term-copy-mode`, `large-file-mode`,
 `find-file-large`, `large-replace-all`, `hex-mode`,
-`completion-mode`, `reload-completions`
+`completion-mode`, `completion-auto-mode`, `completion-smart-tab-mode`,
+`load-completions`, `reload-completions`, `visual-line-mode`,
+`word-wrap-mode`, `rgrep`, `project-search`, `git-status`, `git-diff`,
+`git-gutter-mode`
 
 # HEX MODE
 

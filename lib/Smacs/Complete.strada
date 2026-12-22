@@ -1,0 +1,736 @@
+package Smacs::Complete;
+
+# Pure completion engine for smacs: context extraction, outward proximity
+# declaration/word scanning, case-insensitive & fuzzy matching, ranking,
+# kind metadata, and longest-common-prefix calculation.
+
+func load_file(scalar $defs, str $path, str $lang) int {
+    my scalar $fh = core::open($path, "r");
+    if (!defined($fh)) { return 0; }
+    if (!defined($defs->{$lang})) {
+        $defs->{$lang} = {};
+    }
+    my scalar $def = $defs->{$lang};
+    my str $line = <$fh>;
+    while (defined($line)) {
+        if (length($line) > 0 && substr($line, 0, 1) ne "#") {
+            my int $colon = index($line, ":");
+            if ($colon > 0) {
+                my str $cat = trim(substr($line, 0, $colon));
+                my str $words = trim(substr($line, $colon + 1));
+                if (length($words) > 0) {
+                    if (defined($def->{$cat}) && length($def->{$cat}) > 0) {
+                        $def->{$cat} = $def->{$cat} . " " . $words;
+                    } else {
+                        $def->{$cat} = $words;
+                    }
+                }
+            }
+        }
+        $line = <$fh>;
+    }
+    core::close($fh);
+    return 1;
+}
+
+func load_dir(scalar $defs, str $dir) int {
+    my array @entries = core::readdir($dir);
+    my int $count = 0;
+    my int $i = 0;
+    while ($i < scalar(@entries)) {
+        my str $name = $entries[$i];
+        my int $nlen = length($name);
+        if ($nlen > 9 && substr($name, $nlen - 9) eq ".complete") {
+            my str $lang = substr($name, 0, $nlen - 9);
+            if (load_file($defs, $dir . "/" . $name, $lang) == 1) {
+                $count = $count + 1;
+            }
+        }
+        $i = $i + 1;
+    }
+    return $count;
+}
+
+func is_word_byte(int $b) int {
+    if ($b >= 97 && $b <= 122) { return 1; } # a-z
+    if ($b >= 65 && $b <= 90) { return 1; }  # A-Z
+    if ($b >= 48 && $b <= 57) { return 1; }  # 0-9
+    if ($b == 95) { return 1; }              # _
+    if ($b >= 128) { return 1; }             # UTF-8 multi-byte
+    return 0;
+}
+
+func is_word_ch(str $ch) int {
+    if (length($ch) == 0) { return 0; }
+    return is_word_byte(core::get_byte($ch, 0));
+}
+
+func is_ident_start_byte(int $b) int {
+    if ($b >= 97 && $b <= 122) { return 1; }
+    if ($b >= 65 && $b <= 90) { return 1; }
+    if ($b == 95) { return 1; }
+    if ($b >= 128) { return 1; }
+    return 0;
+}
+
+func syntax_allows_dash(str $syntax) int {
+    if ($syntax eq "css" || $syntax eq "scss" || $syntax eq "less" ||
+        $syntax eq "html" || $syntax eq "xml" || $syntax eq "lisp" ||
+        $syntax eq "scheme" || $syntax eq "clojure") {
+        return 1;
+    }
+    return 0;
+}
+
+func syntax_allows_hash(str $syntax) int {
+    if ($syntax eq "c" || $syntax eq "cpp" || $syntax eq "c++" ||
+        $syntax eq "objc" || $syntax eq "h" || $syntax eq "hpp" ||
+        $syntax eq "sh" || $syntax eq "bash" || $syntax eq "shell" ||
+        $syntax eq "makefile" || $syntax eq "cmake") {
+        return 1;
+    }
+    return 0;
+}
+
+func extract_context(str $line, int $cx, str $syntax) scalar {
+    my int $llen = length($line);
+    my int $end = $cx;
+    if ($end > $llen) { $end = $llen; }
+    if ($end < 0) { $end = 0; }
+    my int $start = $end;
+    my int $allow_dash = syntax_allows_dash($syntax);
+    my int $allow_hash = syntax_allows_hash($syntax);
+
+    while ($start > 0) {
+        my int $b = core::get_byte($line, $start - 1);
+        if (is_word_byte($b) == 1) {
+            $start = $start - 1;
+        } elsif ($b == 58 && $start >= 2 && core::get_byte($line, $start - 2) == 58) {
+            # Include :: for namespaced completions
+            $start = $start - 2;
+        } elsif ($b == 45 && $allow_dash == 1) {
+            # Include '-' in CSS/Lisp/etc. unless part of '->'
+            if ($start < $llen && core::get_byte($line, $start) == 62) {
+                last;
+            }
+            $start = $start - 1;
+        } elsif ($b == 36 || $b == 64 || $b == 37) {
+            # Sigils: $, @, %
+            $start = $start - 1;
+            last;
+        } elsif ($b == 35 && $allow_hash == 1) {
+            # Preprocessor / shell '#'
+            $start = $start - 1;
+            last;
+        } else {
+            last;
+        }
+    }
+
+    my str $prefix = "";
+    if ($end > $start) {
+        $prefix = substr($line, $start, $end - $start);
+    }
+
+    my int $is_member = 0;
+    my str $op = "";
+    if ($start >= 2 && substr($line, $start - 2, 2) eq "->") {
+        $is_member = 1;
+        $op = "->";
+    } elsif ($start >= 1 && core::get_byte($line, $start - 1) == 46) {
+        # Check '.' member operator (exclude '..' and decimal literals like '3.')
+        if ($start >= 2) {
+            my int $pb = core::get_byte($line, $start - 2);
+            if ($pb == 41 || $pb == 93 || $pb == 125 || is_ident_start_byte($pb) == 1) {
+                $is_member = 1;
+                $op = ".";
+            } elsif ($pb >= 48 && $pb <= 57) {
+                # Walk back across digits to distinguish obj1. from 3.
+                my int $k = $start - 2;
+                while ($k > 0 && core::get_byte($line, $k - 1) >= 48 && core::get_byte($line, $k - 1) <= 57) {
+                    $k = $k - 1;
+                }
+                if ($k > 0 && is_ident_start_byte(core::get_byte($line, $k - 1)) == 1) {
+                    $is_member = 1;
+                    $op = ".";
+                }
+            }
+        }
+    } elsif (index($prefix, "::") >= 0) {
+        $op = "::";
+    }
+
+    return {
+        "prefix" => $prefix,
+        "start" => $start,
+        "is_member" => $is_member,
+        "operator" => $op
+    };
+}
+
+func normalize_kind(str $cat) str {
+    if ($cat eq "keyword" || $cat eq "keywords") { return "kw"; }
+    if ($cat eq "preprocessor") { return "pre"; }
+    if ($cat eq "builtin" || $cat eq "builtins" || $cat eq "function" || $cat eq "func") { return "fn"; }
+    if ($cat eq "method" || $cat eq "methods") { return "meth"; }
+    if ($cat eq "variable" || $cat eq "var") { return "var"; }
+    if ($cat eq "type" || $cat eq "types") { return "type"; }
+    if (length($cat) > 6) { return substr($cat, 0, 6); }
+    return $cat;
+}
+
+func match_score(str $cand, str $prefix, str $lprefix) int {
+    my int $plen = length($prefix);
+    my int $clen = length($cand);
+    if ($plen == 0) { return 1; }
+    if ($clen < $plen) { return 0; }
+
+    # 1. Exact-case prefix
+    if (substr($cand, 0, $plen) eq $prefix) {
+        return 1;
+    }
+
+    # 2. Case-insensitive prefix
+    my str $lcand = lc($cand);
+    if (substr($lcand, 0, $plen) eq $lprefix) {
+        return 2;
+    }
+
+    # 3. Case-insensitive fuzzy subsequence (require >=2 prefix chars & same first char)
+    if ($plen >= 2 && $clen > $plen) {
+        if (core::get_byte($lcand, 0) != core::get_byte($lprefix, 0)) {
+            return 0;
+        }
+        my int $pi = 1;
+        my int $ci = 1;
+        while ($pi < $plen && $ci < $clen) {
+            if (core::get_byte($lcand, $ci) == core::get_byte($lprefix, $pi)) {
+                $pi = $pi + 1;
+            }
+            $ci = $ci + 1;
+        }
+        if ($pi == $plen) {
+            return 3;
+        }
+    }
+
+    return 0;
+}
+
+func add_cand(scalar $best, str $word, str $kind, int $tier, int $source, int $dist) void {
+    my scalar $cur = $best->{$word};
+    if (!defined($cur)) {
+        $best->{$word} = {
+            "word" => $word,
+            "kind" => $kind,
+            "tier" => $tier,
+            "source" => $source,
+            "dist" => $dist
+        };
+        return;
+    }
+    my int $ct = $cur->{"tier"};
+    my int $cs = $cur->{"source"};
+    my int $cd = $cur->{"dist"};
+    my int $better = 0;
+    if ($tier < $ct) { $better = 1; }
+    elsif ($tier == $ct && $source < $cs) { $better = 1; }
+    elsif ($tier == $ct && $source == $cs && $dist < $cd) { $better = 1; }
+    elsif ($tier == $ct && $source == $cs && $dist == $cd) {
+        my str $ck = $cur->{"kind"};
+        if (($ck eq "buf" || $ck eq "word") && $kind ne "buf" && $kind ne "word") {
+            $better = 1;
+        }
+    }
+    if ($better == 1) {
+        $cur->{"kind"} = $kind;
+        $cur->{"tier"} = $tier;
+        $cur->{"source"} = $source;
+        $cur->{"dist"} = $dist;
+    }
+}
+
+func try_add_cand(scalar $best, str $word, str $kind, str $prefix, str $lprefix, int $source, int $dist) void {
+    if (length($word) < 2 || $word eq $prefix) { return; }
+    my int $tier = match_score($word, $prefix, $lprefix);
+    if ($tier > 0) {
+        add_cand($best, $word, $kind, $tier, $source, $dist);
+    }
+}
+
+func has_kw_boundary(str $line, int $pos) int {
+    if ($pos == 0) { return 1; }
+    my int $b = core::get_byte($line, $pos - 1);
+    if ($b == 32 || $b == 9 || $b == 59 || $b == 123 || $b == 40) {
+        return 1;
+    }
+    return 0;
+}
+
+func scan_decl_line(str $line, int $dist, str $prefix, str $lprefix, int $is_member, int $base_source, scalar $best) void {
+    my int $llen = length($line);
+    if ($llen == 0) { return; }
+
+    # 1. Strada/Perl variable declarations: my/our/local [type] $var / @var / %var
+    if ($is_member == 0) {
+        my int $ci = 0;
+        while ($ci < $llen) {
+            my int $is_decl = 0;
+            my int $adv = 0;
+            if (has_kw_boundary($line, $ci) == 1) {
+                if ($ci + 3 <= $llen && substr($line, $ci, 3) eq "my ") {
+                    $is_decl = 1; $adv = 3;
+                } elsif ($ci + 4 <= $llen && substr($line, $ci, 4) eq "our ") {
+                    $is_decl = 1; $adv = 4;
+                } elsif ($ci + 6 <= $llen && substr($line, $ci, 6) eq "local ") {
+                    $is_decl = 1; $adv = 6;
+                }
+            }
+            if ($is_decl == 1) {
+                $ci = $ci + $adv;
+                while ($ci < $llen && core::get_byte($line, $ci) == 32) { $ci = $ci + 1; }
+                if ($ci < $llen) {
+                    my int $fb = core::get_byte($line, $ci);
+                    if ($fb != 36 && $fb != 64 && $fb != 37 && $fb != 40 && is_word_byte($fb) == 1) {
+                        while ($ci < $llen && is_word_byte(core::get_byte($line, $ci)) == 1) { $ci = $ci + 1; }
+                        while ($ci < $llen && core::get_byte($line, $ci) == 32) { $ci = $ci + 1; }
+                    }
+                }
+                if ($ci < $llen) {
+                    my int $sb = core::get_byte($line, $ci);
+                    if ($sb == 36 || $sb == 64 || $sb == 37) {
+                        my int $vs = $ci;
+                        $ci = $ci + 1;
+                        while ($ci < $llen && is_word_byte(core::get_byte($line, $ci)) == 1) { $ci = $ci + 1; }
+                        my str $var = "" . substr($line, $vs, $ci - $vs);
+                        try_add_cand($best, $var, "var", $prefix, $lprefix, $base_source, $dist);
+                    }
+                }
+            } else {
+                $ci = $ci + 1;
+            }
+        }
+    }
+
+    # 2. Keyword-prefixed declarations (func/fn/sub/def/function/class/struct/enum/const/let/var/#define)
+    my int $pi = 0;
+    while ($pi < $llen && (core::get_byte($line, $pi) == 32 || core::get_byte($line, $pi) == 9)) {
+        $pi = $pi + 1;
+    }
+    if ($pi >= $llen) { return; }
+
+    # C/C++ #define NAME
+    if ($is_member == 0 && $pi + 8 <= $llen && substr($line, $pi, 8) eq "#define ") {
+        my int $ds = $pi + 8;
+        while ($ds < $llen && (core::get_byte($line, $ds) == 32 || core::get_byte($line, $ds) == 9)) { $ds = $ds + 1; }
+        my int $de = $ds;
+        while ($de < $llen && is_word_byte(core::get_byte($line, $de)) == 1) { $de = $de + 1; }
+        if ($de > $ds) {
+            my str $mname = "" . substr($line, $ds, $de - $ds);
+            try_add_cand($best, $mname, "pre", $prefix, $lprefix, $base_source, $dist);
+        }
+        return;
+    }
+
+    # Skip preprocessor and comment lines from remaining decl checks
+    my int $first_b = core::get_byte($line, $pi);
+    if ($first_b == 35 || $first_b == 47 || $first_b == 42) { return; }
+
+    my int $fi = $pi;
+    while ($fi < $llen) {
+        my int $kw_end = -1;
+        my str $dkind = "";
+        if (has_kw_boundary($line, $fi) == 1) {
+            if ($fi + 5 <= $llen && substr($line, $fi, 5) eq "func ") {
+                $kw_end = $fi + 5; $dkind = "fn";
+            } elsif ($fi + 3 <= $llen && substr($line, $fi, 3) eq "fn ") {
+                $kw_end = $fi + 3; $dkind = "fn";
+            } elsif ($fi + 4 <= $llen && substr($line, $fi, 4) eq "sub ") {
+                $kw_end = $fi + 4; $dkind = "fn";
+            } elsif ($fi + 4 <= $llen && substr($line, $fi, 4) eq "def ") {
+                $kw_end = $fi + 4; $dkind = "fn";
+            } elsif ($fi + 9 <= $llen && substr($line, $fi, 9) eq "function ") {
+                $kw_end = $fi + 9; $dkind = "fn";
+            } elsif ($is_member == 0) {
+                if ($fi + 6 <= $llen && substr($line, $fi, 6) eq "class ") {
+                    $kw_end = $fi + 6; $dkind = "type";
+                } elsif ($fi + 7 <= $llen && substr($line, $fi, 7) eq "struct ") {
+                    $kw_end = $fi + 7; $dkind = "type";
+                } elsif ($fi + 5 <= $llen && substr($line, $fi, 5) eq "enum ") {
+                    $kw_end = $fi + 5; $dkind = "type";
+                } elsif ($fi + 6 <= $llen && substr($line, $fi, 6) eq "trait ") {
+                    $kw_end = $fi + 6; $dkind = "type";
+                } elsif ($fi + 10 <= $llen && substr($line, $fi, 10) eq "interface ") {
+                    $kw_end = $fi + 10; $dkind = "type";
+                } elsif ($fi + 8 <= $llen && substr($line, $fi, 8) eq "package ") {
+                    $kw_end = $fi + 8; $dkind = "type";
+                } elsif ($fi + 6 <= $llen && substr($line, $fi, 6) eq "const ") {
+                    $kw_end = $fi + 6; $dkind = "var";
+                } elsif ($fi + 4 <= $llen && substr($line, $fi, 4) eq "let ") {
+                    $kw_end = $fi + 4; $dkind = "var";
+                } elsif ($fi + 4 <= $llen && substr($line, $fi, 4) eq "var ") {
+                    $kw_end = $fi + 4; $dkind = "var";
+                }
+            }
+        }
+        if ($kw_end >= 0) {
+            while ($kw_end < $llen && core::get_byte($line, $kw_end) == 32) { $kw_end = $kw_end + 1; }
+            # Skip Rust 'let mut '
+            if ($dkind eq "var" && $kw_end + 4 <= $llen && substr($line, $kw_end, 4) eq "mut ") {
+                $kw_end = $kw_end + 4;
+                while ($kw_end < $llen && core::get_byte($line, $kw_end) == 32) { $kw_end = $kw_end + 1; }
+            }
+            if ($kw_end < $llen && is_ident_start_byte(core::get_byte($line, $kw_end)) == 1) {
+                my int $ns = $kw_end;
+                while ($kw_end < $llen && is_word_byte(core::get_byte($line, $kw_end)) == 1) {
+                    $kw_end = $kw_end + 1;
+                }
+                my str $dname = "" . substr($line, $ns, $kw_end - $ns);
+                if ($dkind eq "fn" || $is_member == 0) {
+                    try_add_cand($best, $dname, $dkind, $prefix, $lprefix, $base_source, $dist);
+                }
+            }
+            $fi = $kw_end;
+        } else {
+            $fi = $fi + 1;
+        }
+    }
+
+    # 3. C-style function definitions: type [*]name(
+    my int $paren = index($line, "(");
+    if ($paren > $pi) {
+        my int $pe = $paren;
+        while ($pe > $pi && core::get_byte($line, $pe - 1) == 42) { $pe = $pe - 1; }
+        my int $ne = $pe;
+        while ($ne > $pi && core::get_byte($line, $ne - 1) == 32) { $ne = $ne - 1; }
+        my int $ns = $ne;
+        while ($ns > $pi && is_word_byte(core::get_byte($line, $ns - 1)) == 1) { $ns = $ns - 1; }
+        if ($ns < $ne && $ns > $pi) {
+            my str $fname = "" . substr($line, $ns, $ne - $ns);
+            if ($fname ne "if" && $fname ne "while" && $fname ne "for" && $fname ne "switch" &&
+                $fname ne "return" && $fname ne "sizeof" && $fname ne "else" && $fname ne "do" &&
+                $fname ne "case" && $fname ne "defined" && $fname ne "typeof") {
+                try_add_cand($best, $fname, "fn", $prefix, $lprefix, $base_source, $dist);
+            }
+        }
+    }
+}
+
+func scan_decls_outward(scalar $lines, int $center_y, int $max_lines, str $prefix, str $lprefix, int $is_member, int $base_source, scalar $best) void {
+    my int $lc = scalar(@$lines);
+    if ($lc == 0) { return; }
+    my int $cy = $center_y;
+    if ($cy < 0) { $cy = 0; }
+    if ($cy >= $lc) { $cy = $lc - 1; }
+
+    my int $scanned = 0;
+    scan_decl_line($lines->[$cy], 0, $prefix, $lprefix, $is_member, $base_source, $best);
+    $scanned = 1;
+
+    my int $dist = 1;
+    while ($scanned < $max_lines) {
+        my int $up = $cy - $dist;
+        my int $dn = $cy + $dist;
+        if ($up < 0 && $dn >= $lc) { last; }
+        if ($up >= 0) {
+            scan_decl_line($lines->[$up], $dist, $prefix, $lprefix, $is_member, $base_source, $best);
+            $scanned = $scanned + 1;
+        }
+        if ($dn < $lc && $scanned < $max_lines) {
+            scan_decl_line($lines->[$dn], $dist, $prefix, $lprefix, $is_member, $base_source, $best);
+            $scanned = $scanned + 1;
+        }
+        $dist = $dist + 1;
+    }
+}
+
+func scan_words_line(str $line, int $dist, int $allow_dash, int $allow_hash, str $prefix, str $lprefix, int $base_source, str $kind, scalar $best) void {
+    my int $llen = length($line);
+    if ($llen == 0) { return; }
+    # Cap per-line scan to keep minified/huge SQL lines fast
+    if ($llen > 4096) { $llen = 4096; }
+    my int $min_len = (length($prefix) == 0) ? 3 : 2;
+
+    my int $ci = 0;
+    while ($ci < $llen) {
+        my int $b = core::get_byte($line, $ci);
+        my int $starts_hash = ($allow_hash == 1 && $b == 35 && $ci + 1 < $llen && is_word_byte(core::get_byte($line, $ci + 1)) == 1);
+        if (is_word_byte($b) == 1 || $b == 36 || $b == 64 || $b == 37 || $starts_hash == 1) {
+            my int $ws = $ci;
+            $ci = $ci + 1;
+            while ($ci < $llen) {
+                my int $wb = core::get_byte($line, $ci);
+                if (is_word_byte($wb) == 1) {
+                    $ci = $ci + 1;
+                } elsif ($wb == 58 && $ci + 1 < $llen && core::get_byte($line, $ci + 1) == 58) {
+                    $ci = $ci + 2;
+                } elsif ($allow_dash == 1 && $wb == 45 && ($ci + 1 >= $llen || core::get_byte($line, $ci + 1) != 62)) {
+                    $ci = $ci + 1;
+                } else {
+                    last;
+                }
+            }
+            my int $wlen = $ci - $ws;
+            if ($wlen >= $min_len) {
+                my str $word = "" . substr($line, $ws, $wlen);
+                if ($word ne $prefix) {
+                    my int $tier = match_score($word, $prefix, $lprefix);
+                    if ($tier > 0) {
+                        add_cand($best, $word, $kind, $tier, $base_source, $dist);
+                    }
+                }
+            }
+        } else {
+            $ci = $ci + 1;
+        }
+    }
+}
+
+func scan_words_outward(scalar $lines, int $center_y, int $max_lines, str $syntax, str $prefix, str $lprefix, int $base_source, str $kind, scalar $best) void {
+    my int $lc = scalar(@$lines);
+    if ($lc == 0) { return; }
+    my int $cy = $center_y;
+    if ($cy < 0) { $cy = 0; }
+    if ($cy >= $lc) { $cy = $lc - 1; }
+
+    my int $allow_dash = syntax_allows_dash($syntax);
+    my int $allow_hash = syntax_allows_hash($syntax);
+
+    my int $scanned = 0;
+    scan_words_line($lines->[$cy], 0, $allow_dash, $allow_hash, $prefix, $lprefix, $base_source, $kind, $best);
+    $scanned = 1;
+
+    my int $dist = 1;
+    while ($scanned < $max_lines) {
+        my int $up = $cy - $dist;
+        my int $dn = $cy + $dist;
+        if ($up < 0 && $dn >= $lc) { last; }
+        if ($up >= 0) {
+            scan_words_line($lines->[$up], $dist, $allow_dash, $allow_hash, $prefix, $lprefix, $base_source, $kind, $best);
+            $scanned = $scanned + 1;
+        }
+        if ($dn < $lc && $scanned < $max_lines) {
+            scan_words_line($lines->[$dn], $dist, $allow_dash, $allow_hash, $prefix, $lprefix, $base_source, $kind, $best);
+            $scanned = $scanned + 1;
+        }
+        $dist = $dist + 1;
+    }
+}
+
+func gather(scalar $defs, scalar $syn_keywords, scalar $vim_syn, str $syntax, scalar $cur_lines, int $cy, scalar $other_buffers, scalar $ctx) scalar {
+    my str $prefix = $ctx->{"prefix"};
+    my int $is_member = $ctx->{"is_member"};
+    my str $lprefix = lc($prefix);
+    my scalar $best = {};
+
+    my int $is_sigil = 0;
+    if (length($prefix) > 0) {
+        my int $fb = core::get_byte($prefix, 0);
+        if ($fb == 36 || $fb == 64 || $fb == 37) { $is_sigil = 1; }
+    }
+
+    if ($is_member == 1) {
+        # Member context (-> or .): method definitions, then buffer fns/words
+        if (length($syntax) > 0 && defined($defs) && defined($defs->{$syntax})) {
+            my scalar $def = $defs->{$syntax};
+            my array @mcats = ("method", "methods");
+            my int $mci = 0;
+            while ($mci < scalar(@mcats)) {
+                my str $mcat = $mcats[$mci];
+                if (defined($def->{$mcat}) && length($def->{$mcat}) > 0) {
+                    my array @mwords = split(" ", $def->{$mcat});
+                    my int $wi = 0;
+                    while ($wi < scalar(@mwords)) {
+                        try_add_cand($best, $mwords[$wi], "meth", $prefix, $lprefix, 0, 0);
+                        $wi = $wi + 1;
+                    }
+                }
+                $mci = $mci + 1;
+            }
+        }
+
+        scan_decls_outward($cur_lines, $cy, 16000, $prefix, $lprefix, 1, 1, $best);
+        scan_words_outward($cur_lines, $cy, 6000, $syntax, $prefix, $lprefix, 2, "buf", $best);
+
+        if (defined($other_buffers)) {
+            my int $obi = 0;
+            while ($obi < scalar(@$other_buffers)) {
+                my scalar $blines = $other_buffers->[$obi];
+                scan_decls_outward($blines, 0, 3000, $prefix, $lprefix, 1, 3, $best);
+                scan_words_outward($blines, 0, 2000, $syntax, $prefix, $lprefix, 4, "word", $best);
+                $obi = $obi + 1;
+            }
+        }
+    } elsif ($is_sigil == 1) {
+        # Sigil prefix ($var, @arr, %hash): prioritize declarations & buffer words
+        scan_decls_outward($cur_lines, $cy, 16000, $prefix, $lprefix, 0, 0, $best);
+        scan_words_outward($cur_lines, $cy, 6000, $syntax, $prefix, $lprefix, 1, "buf", $best);
+
+        if (defined($other_buffers)) {
+            my int $obi = 0;
+            while ($obi < scalar(@$other_buffers)) {
+                my scalar $blines = $other_buffers->[$obi];
+                scan_decls_outward($blines, 0, 3000, $prefix, $lprefix, 0, 2, $best);
+                scan_words_outward($blines, 0, 2000, $syntax, $prefix, $lprefix, 3, "word", $best);
+                $obi = $obi + 1;
+            }
+        }
+
+        if (length($syntax) > 0 && defined($defs) && defined($defs->{$syntax})) {
+            my scalar $def = $defs->{$syntax};
+            my array @cats = keys(%$def);
+            my int $ci = 0;
+            while ($ci < scalar(@cats)) {
+                my str $cat = $cats[$ci];
+                my str $kind = normalize_kind($cat);
+                my array @words = split(" ", $def->{$cat});
+                my int $wi = 0;
+                while ($wi < scalar(@words)) {
+                    try_add_cand($best, $words[$wi], $kind, $prefix, $lprefix, 4, 0);
+                    $wi = $wi + 1;
+                }
+                $ci = $ci + 1;
+            }
+        }
+    } else {
+        # General identifier / #preprocessor / ns:: completion
+        scan_decls_outward($cur_lines, $cy, 16000, $prefix, $lprefix, 0, 0, $best);
+
+        if (length($syntax) > 0 && defined($defs) && defined($defs->{$syntax})) {
+            my scalar $def = $defs->{$syntax};
+            my array @cats = keys(%$def);
+            my int $ci = 0;
+            while ($ci < scalar(@cats)) {
+                my str $cat = $cats[$ci];
+                my str $kind = normalize_kind($cat);
+                my array @words = split(" ", $def->{$cat});
+                my int $wi = 0;
+                while ($wi < scalar(@words)) {
+                    try_add_cand($best, $words[$wi], $kind, $prefix, $lprefix, 1, 0);
+                    $wi = $wi + 1;
+                }
+                $ci = $ci + 1;
+            }
+        }
+
+        if (length($syntax) > 0 && defined($syn_keywords) && defined($syn_keywords->{$syntax})) {
+            my scalar $kw_hash = $syn_keywords->{$syntax};
+            my array @kws = keys(%$kw_hash);
+            my int $ki = 0;
+            while ($ki < scalar(@kws)) {
+                try_add_cand($best, $kws[$ki], "kw", $prefix, $lprefix, 2, 0);
+                $ki = $ki + 1;
+            }
+        }
+        if (length($syntax) > 0 && defined($vim_syn) && defined($vim_syn->{$syntax})) {
+            my scalar $vkw_groups = $vim_syn->{$syntax}->{"keywords"};
+            if (defined($vkw_groups)) {
+                my array @grps = keys(%$vkw_groups);
+                my int $gi = 0;
+                while ($gi < scalar(@grps)) {
+                    my array @gws = split(" ", $vkw_groups->{$grps[$gi]});
+                    my int $wi = 0;
+                    while ($wi < scalar(@gws)) {
+                        try_add_cand($best, $gws[$wi], "kw", $prefix, $lprefix, 2, 0);
+                        $wi = $wi + 1;
+                    }
+                    $gi = $gi + 1;
+                }
+            }
+        }
+
+        scan_words_outward($cur_lines, $cy, 6000, $syntax, $prefix, $lprefix, 3, "buf", $best);
+
+        if (defined($other_buffers)) {
+            my int $obi = 0;
+            while ($obi < scalar(@$other_buffers)) {
+                my scalar $blines = $other_buffers->[$obi];
+                scan_decls_outward($blines, 0, 3000, $prefix, $lprefix, 0, 4, $best);
+                scan_words_outward($blines, 0, 2000, $syntax, $prefix, $lprefix, 5, "word", $best);
+                $obi = $obi + 1;
+            }
+        }
+    }
+
+    # Deterministic ranked sort via composite string keys:
+    # tier (1=exact prefix, 2=case-insensitive prefix, 3=fuzzy)
+    # source (0..5 priority order)
+    # dist_bucket (0: <=50 lines, 1: <=250 lines, 2: >250 lines)
+    # fuzzy_len (for tier 3 prefer shorter matches)
+    # lowercase word, then exact word
+    my array @all_words = keys(%$best);
+    my array @sort_keys = ();
+    my int $ai = 0;
+    while ($ai < scalar(@all_words)) {
+        my str $w = $all_words[$ai];
+        my scalar $info = $best->{$w};
+        my int $tier = $info->{"tier"};
+        my int $source = $info->{"source"};
+        my int $dist = $info->{"dist"};
+        my int $db = 2;
+        if ($dist <= 50) { $db = 0; }
+        elsif ($dist <= 250) { $db = 1; }
+        my int $flen = ($tier == 3) ? length($w) : 0;
+        if ($flen > 9999) { $flen = 9999; }
+        my str $sk = sprintf("%d:%d:%d:%04d:%s\t%s\t%s", $tier, $source, $db, $flen, lc($w), $w, $w);
+        push(@sort_keys, $sk);
+        $ai = $ai + 1;
+    }
+
+    my array @sorted_keys = sort { $a cmp $b; } @sort_keys;
+    my scalar $out = [];
+    my int $limit = scalar(@sorted_keys);
+    if ($limit > 200) { $limit = 200; }
+    my int $si = 0;
+    while ($si < $limit) {
+        my str $sk = $sorted_keys[$si];
+        my int $tpos = index($sk, "\t");
+        my int $tpos2 = index($sk, "\t", $tpos + 1);
+        my str $word = substr($sk, $tpos2 + 1);
+        my str $kind = $best->{$word}->{"kind"};
+        push(@$out, { "word" => $word, "kind" => $kind });
+        $si = $si + 1;
+    }
+
+    return $out;
+}
+
+func common_prefix(scalar $items, str $prefix) str {
+    my int $n = scalar(@$items);
+    if ($n < 2) { return ""; }
+    my int $plen = length($prefix);
+
+    my str $first = $items->[0]->{"word"};
+    if ($plen > 0 && (length($first) < $plen || substr($first, 0, $plen) ne $prefix)) {
+        return "";
+    }
+    my str $lcp = $first;
+    my int $i = 1;
+    while ($i < $n) {
+        my str $w = $items->[$i]->{"word"};
+        if ($plen > 0 && (length($w) < $plen || substr($w, 0, $plen) ne $prefix)) {
+            return "";
+        }
+        my int $max_j = length($lcp);
+        if (length($w) < $max_j) { $max_j = length($w); }
+        my int $j = 0;
+        while ($j < $max_j && core::get_byte($lcp, $j) == core::get_byte($w, $j)) {
+            $j = $j + 1;
+        }
+        # Avoid splitting inside a UTF-8 multi-byte sequence
+        while ($j > 0 && $j < length($lcp)) {
+            my int $b = core::get_byte($lcp, $j);
+            if ($b >= 128 && $b <= 191) {
+                $j = $j - 1;
+            } else {
+                last;
+            }
+        }
+        if ($j == 0) { return ""; }
+        $lcp = substr($lcp, 0, $j);
+        if (length($lcp) <= $plen) { return ""; }
+        $i = $i + 1;
+    }
+    if (length($lcp) > $plen) { return $lcp; }
+    return "";
+}

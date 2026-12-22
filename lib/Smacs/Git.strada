@@ -1,0 +1,253 @@
+package Smacs::Git;
+
+use Smacs::File;
+
+our int $HAS_GIT = -1;
+
+func has_git() int {
+    if ($HAS_GIT >= 0) { return $HAS_GIT; }
+    my scalar $fh = core::popen("command -v git 2>/dev/null", "r");
+    if (!defined($fh)) {
+        $HAS_GIT = 0;
+        return 0;
+    }
+    my str $line = <$fh>;
+    core::close($fh);
+    $HAS_GIT = (defined($line) && length(trim($line)) > 0) ? 1 : 0;
+    return $HAS_GIT;
+}
+
+func shell_quote(str $s) str {
+    my str $out = "'";
+    my int $i = 0;
+    my int $len = length($s);
+    while ($i < $len) {
+        my str $ch = substr($s, $i, 1);
+        if ($ch eq "'") {
+            $out = $out . "'\\''";
+        } else {
+            $out = $out . $ch;
+        }
+        $i = $i + 1;
+    }
+    return $out . "'";
+}
+
+func find_git_root(str $start_dir) str {
+    if (length($start_dir) == 0) { return ""; }
+    my str $dir = $start_dir;
+    my int $steps = 0;
+    while ($steps < 32 && length($dir) > 0) {
+        my str $probe = ($dir eq "/") ? "/.git" : ($dir . "/.git");
+        if (defined(core::stat($probe))) {
+            return $dir;
+        }
+        if ($dir eq "/") { last; }
+        my str $parent = Smacs::File::dirname($dir);
+        if (length($parent) == 0 || $parent eq $dir) { last; }
+        if ($parent eq ".") { last; }
+        $dir = $parent;
+        $steps = $steps + 1;
+    }
+    return "";
+}
+
+func branch_for_dir(str $dir) str {
+    my str $root = find_git_root($dir);
+    if (length($root) == 0) { return ""; }
+    my str $git_entry = ($root eq "/") ? "/.git" : ($root . "/.git");
+    my str $head_path = $git_entry . "/HEAD";
+
+    # Handle git worktrees/submodules where .git is a file ("gitdir: <path>")
+    my scalar $st = core::stat($git_entry);
+    if (defined($st) && ($st->{"mode"} & 0170000) != 0040000) {
+        my scalar $gfh = core::open($git_entry, "r");
+        if (defined($gfh)) {
+            my str $gline = <$gfh>;
+            core::close($gfh);
+            if (defined($gline)) {
+                $gline = trim($gline);
+                if (index($gline, "gitdir:") == 0) {
+                    my str $gd = trim(substr($gline, 7));
+                    if (length($gd) > 0 && substr($gd, 0, 1) ne "/") {
+                        $gd = $root . "/" . $gd;
+                    }
+                    $head_path = $gd . "/HEAD";
+                }
+            }
+        }
+    }
+
+    my scalar $fh = core::open($head_path, "r");
+    if (!defined($fh)) { return ""; }
+    my str $line = <$fh>;
+    core::close($fh);
+    if (!defined($line)) { return ""; }
+    $line = trim($line);
+    if (index($line, "ref: refs/heads/") == 0) {
+        return substr($line, 16);
+    }
+    if (index($line, "ref: ") == 0) {
+        my str $r = substr($line, 5);
+        my int $sl = index($r, "/");
+        while ($sl >= 0) {
+            $r = substr($r, $sl + 1);
+            $sl = index($r, "/");
+        }
+        return $r;
+    }
+    if (length($line) >= 7) {
+        return substr($line, 0, 7);
+    }
+    return $line;
+}
+
+func parse_hunk_pair(str $spec) scalar {
+    my int $comma = index($spec, ",");
+    if ($comma < 0) {
+        return { "start" => core::atoi($spec), "count" => 1 };
+    }
+    return {
+        "start" => core::atoi(substr($spec, 0, $comma)),
+        "count" => core::atoi(substr($spec, $comma + 1))
+    };
+}
+
+func gutter_marks(str $filepath) scalar {
+    my scalar $marks = {};
+    if (length($filepath) == 0 || has_git() == 0) {
+        return $marks;
+    }
+    my scalar $fst = core::stat($filepath);
+    if (!defined($fst) || ($fst->{"size"} // 0) > 2097152) {
+        return $marks;
+    }
+    my str $dir = Smacs::File::dirname($filepath);
+    if ($dir eq ".") { $dir = core::getcwd(); }
+    if (length(find_git_root($dir)) == 0) { return $marks; }
+
+    my int $slash = -1;
+    my int $si = 0;
+    while ($si < length($filepath)) {
+        if (substr($filepath, $si, 1) eq "/") { $slash = $si; }
+        $si = $si + 1;
+    }
+    my str $base = ($slash >= 0) ? substr($filepath, $slash + 1) : $filepath;
+    if (length($base) == 0) { return $marks; }
+
+    my str $cmd = "git -C " . shell_quote($dir) . " diff -U0 --no-color -- " . shell_quote($base) . " 2>/dev/null";
+    my scalar $fh = core::popen($cmd, "r");
+    if (!defined($fh)) { return $marks; }
+
+    my str $line = <$fh>;
+    while (defined($line)) {
+        if (length($line) >= 4 && substr($line, 0, 3) eq "@@ ") {
+            my int $end_hdr = index($line, " @@", 3);
+            if ($end_hdr > 3) {
+                my str $hdr = substr($line, 3, $end_hdr - 3);
+                my array @parts = split(" ", $hdr);
+                if (scalar(@parts) >= 2 && substr($parts[0], 0, 1) eq "-" && substr($parts[1], 0, 1) eq "+") {
+                    my scalar $old_p = parse_hunk_pair(substr($parts[0], 1));
+                    my scalar $new_p = parse_hunk_pair(substr($parts[1], 1));
+                    my int $oc = $old_p->{"count"};
+                    my int $ns = $new_p->{"start"};
+                    my int $nc = $new_p->{"count"};
+                    if ($nc == 0) {
+                        my int $del_ln = ($ns > 0) ? ($ns - 1) : 0;
+                        $marks->{"" . $del_ln} = "-";
+                    } elsif ($oc == 0) {
+                        my int $k = 0;
+                        while ($k < $nc) {
+                            $marks->{"" . ($ns - 1 + $k)} = "+";
+                            $k = $k + 1;
+                        }
+                    } else {
+                        my int $mod_cnt = ($oc < $nc) ? $oc : $nc;
+                        my int $k = 0;
+                        while ($k < $mod_cnt) {
+                            $marks->{"" . ($ns - 1 + $k)} = "~";
+                            $k = $k + 1;
+                        }
+                        while ($k < $nc) {
+                            $marks->{"" . ($ns - 1 + $k)} = "+";
+                            $k = $k + 1;
+                        }
+                    }
+                }
+            }
+        }
+        $line = <$fh>;
+    }
+    core::close($fh);
+    return $marks;
+}
+
+func run_status(str $dir) scalar {
+    my scalar $lines = [];
+    if (has_git() == 0) {
+        push(@$lines, "git executable not found on this system.");
+        return $lines;
+    }
+    my str $root = find_git_root($dir);
+    if (length($root) == 0) {
+        push(@$lines, "Not inside a git repository: " . $dir);
+        return $lines;
+    }
+    my str $cmd = "git -C " . shell_quote($root) . " status --short --branch 2>&1";
+    my scalar $fh = core::popen($cmd, "r");
+    if (!defined($fh)) {
+        push(@$lines, "Failed to run git status.");
+        return $lines;
+    }
+    my str $line = <$fh>;
+    while (defined($line)) {
+        my int $ll = length($line);
+        if ($ll > 0 && substr($line, $ll - 1, 1) eq "\n") { $line = substr($line, 0, $ll - 1); }
+        push(@$lines, $line);
+        $line = <$fh>;
+    }
+    core::close($fh);
+    if (scalar(@$lines) == 0) {
+        push(@$lines, "(clean working tree)");
+    }
+    return $lines;
+}
+
+func run_diff(str $dir, str $file) scalar {
+    my scalar $lines = [];
+    if (has_git() == 0) {
+        push(@$lines, "git executable not found on this system.");
+        return $lines;
+    }
+    my str $root = find_git_root($dir);
+    if (length($root) == 0) {
+        push(@$lines, "Not inside a git repository: " . $dir);
+        return $lines;
+    }
+    my str $cmd = "git -C " . shell_quote($root) . " diff --no-color";
+    if (length($file) > 0) {
+        $cmd = $cmd . " -- " . shell_quote($file);
+    }
+    $cmd = $cmd . " 2>&1";
+    my scalar $fh = core::popen($cmd, "r");
+    if (!defined($fh)) {
+        push(@$lines, "Failed to run git diff.");
+        return $lines;
+    }
+    my str $line = <$fh>;
+    while (defined($line)) {
+        my int $ll = length($line);
+        if ($ll > 0 && substr($line, $ll - 1, 1) eq "\n") { $line = substr($line, 0, $ll - 1); }
+        push(@$lines, $line);
+        if (scalar(@$lines) >= 5000) {
+            push(@$lines, "... (diff truncated at 5000 lines)");
+            last;
+        }
+        $line = <$fh>;
+    }
+    core::close($fh);
+    if (scalar(@$lines) == 0) {
+        push(@$lines, "(no unstaged changes)");
+    }
+    return $lines;
+}

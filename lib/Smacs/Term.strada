@@ -82,7 +82,31 @@ typedef struct {
     unsigned char utf8_buf[4];
     int utf8_len;
     int utf8_need;
+
+    /* OSC capture queue (for GUI host mode) */
+    char osc_buf[16384];
+    int osc_len;
+    char *osc_queue[32];
+    int osc_head;
+    int osc_count;
 } SmacsVt;
+
+static void vt_osc_enqueue(SmacsVt *vt) {
+    if (!vt) return;
+    vt->osc_buf[vt->osc_len] = '\0';
+    if (vt->osc_len > 0) {
+        if (vt->osc_count >= 32) {
+            free(vt->osc_queue[vt->osc_head]);
+            vt->osc_queue[vt->osc_head] = NULL;
+            vt->osc_head = (vt->osc_head + 1) % 32;
+            vt->osc_count--;
+        }
+        int idx = (vt->osc_head + vt->osc_count) % 32;
+        vt->osc_queue[idx] = strdup(vt->osc_buf);
+        vt->osc_count++;
+    }
+    vt->osc_len = 0;
+}
 
 static void vt_init_cell(SmacsVtCell *c, uint32_t bg) {
     c->bytes[0] = ' ';
@@ -499,12 +523,25 @@ static void vt_feed_bytes(SmacsVt *vt, const unsigned char *data, size_t len) {
         unsigned char b = data[i];
 
         if (vt->state == 3) { /* OSC: until BEL (0x07) or ESC \ */
-            if (b == 0x07) vt->state = 0;
-            else if (b == 0x1B) vt->state = 4;
+            if (b == 0x07) {
+                vt->state = 0;
+                vt_osc_enqueue(vt);
+            } else if (b == 0x1B) {
+                vt->state = 4;
+            } else {
+                if (vt->osc_len < (int)sizeof(vt->osc_buf) - 1) {
+                    vt->osc_buf[vt->osc_len++] = (char)b;
+                }
+            }
             continue;
         }
         if (vt->state == 4) {
             vt->state = 0;
+            if (b == '\\') {
+                vt_osc_enqueue(vt);
+            } else {
+                vt->osc_len = 0;
+            }
             continue;
         }
         if (vt->state == 5) { /* Charset designation ESC ( X */
@@ -525,6 +562,7 @@ static void vt_feed_bytes(SmacsVt *vt, const unsigned char *data, size_t len) {
                 vt->csi_len = 0;
             } else if (b == ']') {
                 vt->state = 3;
+                vt->osc_len = 0;
             } else if (b == '(' || b == ')' || b == '*' || b == '+') {
                 vt->state = 5;
             } else if (b == '7') {
@@ -668,6 +706,37 @@ static int vt_append_sgr_diff(char *out, int pos, int cap,
     pos += snprintf(out + pos, (size_t)(cap - pos), "m");
     return pos;
 }
+
+int smacs_vt_get_dims(int64_t vt_ptr, int *rows, int *cols, int *cur_r, int *cur_c, int *cursor_hidden) {
+    SmacsVt *vt = (SmacsVt *)(intptr_t)vt_ptr;
+    if (!vt) return 0;
+    if (rows) *rows = vt->rows;
+    if (cols) *cols = vt->cols;
+    if (cur_r) *cur_r = vt->cur_r;
+    if (cur_c) {
+        int cc = vt->cur_c;
+        if (cc >= vt->cols) cc = vt->cols - 1;
+        if (cc < 0) cc = 0;
+        *cur_c = cc;
+    }
+    if (cursor_hidden) *cursor_hidden = vt->cursor_hidden;
+    return 1;
+}
+
+const char *smacs_vt_get_cell(int64_t vt_ptr, int r, int c, uint32_t *fg, uint32_t *bg, uint8_t *attr) {
+    SmacsVt *vt = (SmacsVt *)(intptr_t)vt_ptr;
+    if (!vt || !vt->grid || r < 0 || r >= vt->rows || c < 0 || c >= vt->cols) {
+        if (fg) *fg = 0;
+        if (bg) *bg = 0;
+        if (attr) *attr = 0;
+        return " ";
+    }
+    const SmacsVtCell *cell = &vt->grid[r * vt->cols + c];
+    if (fg) *fg = cell->fg;
+    if (bg) *bg = cell->bg;
+    if (attr) *attr = cell->attr;
+    return cell->bytes[0] ? cell->bytes : " ";
+}
 }
 
 func spawn(int $rows, int $cols, str $shell_cmd, str $cwd) int {
@@ -787,6 +856,167 @@ func spawn(int $rows, int $cols, str $shell_cmd, str $cwd) int {
         vt_clear_grid(vt->alt_grid, r, c, 0);
 
         return strada_new_int((int64_t)(intptr_t)vt);
+    }
+}
+
+func spawn_exec(int $rows, int $cols, str $exe_path, scalar $argv_arr, str $cwd, scalar $env_pairs) int {
+    if ($rows < 2) { $rows = 24; }
+    if ($cols < 4) { $cols = 80; }
+    if (length($exe_path) == 0) { return 0; }
+    __C__ {
+        int r = (int)strada_to_int(rows);
+        int c = (int)strada_to_int(cols);
+        if (r < 2) r = 24;
+        if (c < 4) c = 80;
+        char *exe_s = strada_to_str(exe_path);
+        char *cwd_s = strada_to_str(cwd);
+
+        StradaArray *av = strada_deref_array(argv_arr);
+        size_t acnt = av ? strada_array_length(av) : 0;
+        char **c_argv = (char **)calloc(acnt + 2, sizeof(char *));
+        if (!c_argv) {
+            free(exe_s); free(cwd_s);
+            return strada_new_int(0);
+        }
+        c_argv[0] = strdup(exe_s);
+        for (size_t i = 0; i < acnt; i++) {
+            c_argv[i + 1] = strada_to_str(av->elements[av->head + i]);
+        }
+        c_argv[acnt + 1] = NULL;
+
+        StradaArray *ev = strada_deref_array(env_pairs);
+        size_t ecnt = ev ? strada_array_length(ev) : 0;
+        char **c_env = (char **)calloc(ecnt + 1, sizeof(char *));
+        for (size_t i = 0; i < ecnt; i++) {
+            c_env[i] = strada_to_str(ev->elements[ev->head + i]);
+        }
+
+        int mfd = posix_openpt(O_RDWR | O_NOCTTY);
+        if (mfd < 0) {
+            for (size_t i = 0; i <= acnt; i++) free(c_argv[i]);
+            for (size_t i = 0; i < ecnt; i++) free(c_env[i]);
+            free(c_argv); free(c_env); free(exe_s); free(cwd_s);
+            return strada_new_int(0);
+        }
+        if (grantpt(mfd) != 0 || unlockpt(mfd) != 0) {
+            close(mfd);
+            for (size_t i = 0; i <= acnt; i++) free(c_argv[i]);
+            for (size_t i = 0; i < ecnt; i++) free(c_env[i]);
+            free(c_argv); free(c_env); free(exe_s); free(cwd_s);
+            return strada_new_int(0);
+        }
+        char slave_name[256];
+        const char *pts = ptsname(mfd);
+        if (!pts) {
+            close(mfd);
+            for (size_t i = 0; i <= acnt; i++) free(c_argv[i]);
+            for (size_t i = 0; i < ecnt; i++) free(c_env[i]);
+            free(c_argv); free(c_env); free(exe_s); free(cwd_s);
+            return strada_new_int(0);
+        }
+        snprintf(slave_name, sizeof(slave_name), "%s", pts);
+
+        struct winsize ws;
+        memset(&ws, 0, sizeof(ws));
+        ws.ws_row = (unsigned short)r;
+        ws.ws_col = (unsigned short)c;
+        ioctl(mfd, TIOCSWINSZ, &ws);
+
+        pid_t pid = fork();
+        if (pid < 0) {
+            close(mfd);
+            for (size_t i = 0; i <= acnt; i++) free(c_argv[i]);
+            for (size_t i = 0; i < ecnt; i++) free(c_env[i]);
+            free(c_argv); free(c_env); free(exe_s); free(cwd_s);
+            return strada_new_int(0);
+        }
+
+        if (pid == 0) {
+            close(mfd);
+            signal(SIGINT, SIG_DFL);
+            signal(SIGTERM, SIG_DFL);
+            signal(SIGHUP, SIG_DFL);
+            signal(SIGQUIT, SIG_DFL);
+            signal(SIGPIPE, SIG_DFL);
+            signal(SIGCHLD, SIG_DFL);
+            signal(SIGTSTP, SIG_DFL);
+            signal(SIGWINCH, SIG_DFL);
+
+            setsid();
+            int sfd = open(slave_name, O_RDWR);
+            if (sfd < 0) _exit(127);
+#ifdef TIOCSCTTY
+            ioctl(sfd, TIOCSCTTY, 0);
+#endif
+            dup2(sfd, 0);
+            dup2(sfd, 1);
+            dup2(sfd, 2);
+            if (sfd > 2) close(sfd);
+            for (int fd = 3; fd < 256; fd++) close(fd);
+
+            if (cwd_s && *cwd_s) {
+                if (chdir(cwd_s) != 0) { /* ignore */ }
+            }
+            setenv("TERM", "xterm-256color", 1);
+            setenv("COLORTERM", "truecolor", 1);
+            for (size_t i = 0; i < ecnt; i++) {
+                if (c_env[i]) {
+                    char *eq = strchr(c_env[i], '=');
+                    if (eq && eq > c_env[i]) {
+                        *eq = '\0';
+                        setenv(c_env[i], eq + 1, 1);
+                        *eq = '=';
+                    }
+                }
+            }
+            execv(exe_s, c_argv);
+            _exit(127);
+        }
+
+        for (size_t i = 0; i <= acnt; i++) free(c_argv[i]);
+        for (size_t i = 0; i < ecnt; i++) free(c_env[i]);
+        free(c_argv); free(c_env); free(exe_s); free(cwd_s);
+
+        int fl = fcntl(mfd, F_GETFL, 0);
+        if (fl >= 0) fcntl(mfd, F_SETFL, fl | O_NONBLOCK);
+        int fdfl = fcntl(mfd, F_GETFD, 0);
+        if (fdfl >= 0) fcntl(mfd, F_SETFD, fdfl | FD_CLOEXEC);
+
+        SmacsVt *vt = (SmacsVt *)calloc(1, sizeof(SmacsVt));
+        if (!vt) {
+            close(mfd);
+            kill(pid, SIGHUP);
+            return strada_new_int(0);
+        }
+        vt->master_fd = mfd;
+        vt->child_pid = pid;
+        vt->alive = 1;
+        vt->exit_code = 0;
+        vt->rows = r;
+        vt->cols = c;
+        vt->scroll_top = 0;
+        vt->scroll_bot = r - 1;
+        vt->grid = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(r * c));
+        vt->alt_grid = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(r * c));
+        vt_clear_grid(vt->grid, r, c, 0);
+        vt_clear_grid(vt->alt_grid, r, c, 0);
+
+        return strada_new_int((int64_t)(intptr_t)vt);
+    }
+}
+
+func pop_osc(int $vt_ptr) str {
+    if ($vt_ptr == 0) { return ""; }
+    __C__ {
+        SmacsVt *vt = (SmacsVt *)(intptr_t)strada_to_int(vt_ptr);
+        if (!vt || vt->osc_count <= 0) return strada_new_str("");
+        char *s = vt->osc_queue[vt->osc_head];
+        vt->osc_queue[vt->osc_head] = NULL;
+        vt->osc_head = (vt->osc_head + 1) % 32;
+        vt->osc_count--;
+        StradaValue *sv = strada_new_str(s ? s : "");
+        free(s);
+        return sv;
     }
 }
 
@@ -965,6 +1195,10 @@ func resize(int $vt_ptr, int $new_rows, int $new_cols) void {
             memcpy(&nag[r * nc], &vt->alt_grid[r * vt->cols], sizeof(SmacsVtCell) * (size_t)copy_c);
         }
 
+        for (int i = 0; i < vt->osc_count; i++) {
+            int idx = (vt->osc_head + i) % 32;
+            free(vt->osc_queue[idx]);
+        }
         free(vt->grid);
         free(vt->alt_grid);
         vt->grid = ng;
@@ -1130,6 +1364,10 @@ func destroy(int $vt_ptr) void {
         for (int i = 0; i < vt->sb_count; i++) {
             int idx = (vt->sb_head + i) % SMACS_VT_MAX_SCROLLBACK;
             free(vt->scrollback[idx].cells);
+        }
+        for (int i = 0; i < vt->osc_count; i++) {
+            int idx = (vt->osc_head + i) % 32;
+            free(vt->osc_queue[idx]);
         }
         free(vt->grid);
         free(vt->alt_grid);

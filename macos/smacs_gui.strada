@@ -1,0 +1,1946 @@
+package main;
+
+use lib "/Users/mflickin/build/strada-ui/libui";
+use libui;
+use lib "../lib";
+use Smacs::Term;
+use Smacs::Markdown;
+
+__C__ {
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern const char *smacs_mac_exe_dir(void);
+extern void smacs_mac_set_app_icon(const char *icns_path);
+extern void smacs_mac_install_hooks(int64_t ui_win_ptr, int64_t ui_area_ptr);
+extern void smacs_mac_remove_hooks(void);
+extern int smacs_mac_pop_key(char *out_buf, int max_len);
+extern const char *smacs_mac_pop_open_file(void);
+extern void smacs_mac_set_menu_shortcut(const char *menu_title, const char *item_title,
+                                        const char *key_equiv, int shift, int alt, int ctrl);
+extern void smacs_mac_set_menu_checked(const char *menu_title, const char *item_title, int checked);
+extern void smacs_mac_set_window_edited(int64_t ui_win_ptr, int edited);
+extern char *smacs_mac_clipboard_get(void);
+extern void smacs_mac_clipboard_set(const char *utf8);
+extern void smacs_mac_measure_cell(const char *font_family, double font_size, double *out_w, double *out_h);
+extern void smacs_mac_draw_vt(int64_t ui_ctx_ptr, int64_t vt_ptr, double area_w, double area_h,
+                              const char *font_family, double font_size,
+                              int theme_id, int cursor_style, int blink_on);
+extern int smacs_mac_is_dark_mode(void);
+extern void smacs_mac_set_fixed_height(int64_t ui_ctrl, double h);
+extern void smacs_mac_set_fixed_width(int64_t ui_ctrl, double w);
+extern void smacs_mac_draw_tabs(int64_t ui_ctx_ptr, double area_w, double area_h,
+                                const char *tabs_spec, int active_idx, int theme_id);
+extern int smacs_mac_tab_hit(double x, double y, int *out_action);
+extern void smacs_mac_set_scroll_info(int sy, int vis_rows, int total_lines);
+extern int smacs_mac_scroll_line_for_y(double y, double area_h);
+extern void smacs_mac_rebuild_recent_menu(const char *newline_paths);
+extern int smacs_mac_pop_clear_recent(void);
+extern void smacs_mac_print_file(const char *filepath, const char *title,
+                                 const char *font_family, double font_size);
+extern void smacs_mac_focus_area(void);
+extern void smacs_mac_set_find_open(int open);
+extern int smacs_mac_pop_find_esc(void);
+extern void smacs_mac_launch_new_window(void);
+extern void smacs_mac_comp_update(int cursor_row, int anchor_col, int selected_idx, int total_count,
+                                  const char *prefix, const char *items_tsv,
+                                  const char *font_family, double font_size, int theme_id);
+extern void smacs_mac_comp_hide(void);
+extern int smacs_mac_comp_pop_accept(void);
+}
+
+# ---------------------------------------------------------------------------
+# Bridge wrappers
+# ---------------------------------------------------------------------------
+
+func bridge_exe_dir() str {
+    __C__ {
+        const char *d = smacs_mac_exe_dir();
+        return strada_new_str(d ? d : "");
+    }
+}
+
+func bridge_set_app_icon(str $path) void {
+    __C__ {
+        char *p = strada_to_str(path);
+        smacs_mac_set_app_icon(p);
+        free(p);
+    }
+}
+
+func bridge_install_hooks(int $win, int $area) void {
+    __C__ {
+        smacs_mac_install_hooks((int64_t)strada_to_int(win), (int64_t)strada_to_int(area));
+    }
+}
+
+func bridge_remove_hooks() void {
+    __C__ {
+        smacs_mac_remove_hooks();
+    }
+}
+
+func bridge_pop_key() str {
+    __C__ {
+        char buf[64];
+        int n = smacs_mac_pop_key(buf, (int)sizeof(buf));
+        if (n <= 0) return strada_new_str("");
+        return strada_new_str_len(buf, (size_t)n);
+    }
+}
+
+func bridge_pop_open_file() str {
+    __C__ {
+        const char *p = smacs_mac_pop_open_file();
+        return strada_new_str(p ? p : "");
+    }
+}
+
+func bridge_set_menu_shortcut(str $menu_t, str $item_t, str $ke, int $sh, int $al, int $ct) void {
+    __C__ {
+        char *m = strada_to_str(menu_t);
+        char *it = strada_to_str(item_t);
+        char *k = strada_to_str(ke);
+        smacs_mac_set_menu_shortcut(m, it, k, (int)strada_to_int(sh),
+                                    (int)strada_to_int(al), (int)strada_to_int(ct));
+        free(m); free(it); free(k);
+    }
+}
+
+func bridge_set_menu_checked(str $menu_t, str $item_t, int $chk) void {
+    __C__ {
+        char *m = strada_to_str(menu_t);
+        char *it = strada_to_str(item_t);
+        smacs_mac_set_menu_checked(m, it, (int)strada_to_int(chk));
+        free(m); free(it);
+    }
+}
+
+func bridge_set_window_edited(int $win, int $edited) void {
+    __C__ {
+        smacs_mac_set_window_edited((int64_t)strada_to_int(win), (int)strada_to_int(edited));
+    }
+}
+
+func bridge_clipboard_get() str {
+    __C__ {
+        char *s = smacs_mac_clipboard_get();
+        StradaValue *sv = strada_new_str(s ? s : "");
+        free(s);
+        return sv;
+    }
+}
+
+func bridge_clipboard_set(str $text) void {
+    __C__ {
+        char *s = strada_to_str(text);
+        smacs_mac_clipboard_set(s);
+        free(s);
+    }
+}
+
+func bridge_measure_cell(str $family, num $size) scalar {
+    __C__ {
+        char *f = strada_to_str(family);
+        double w = 8.4, h = 17.0;
+        smacs_mac_measure_cell(f, strada_to_num(size), &w, &h);
+        free(f);
+        StradaValue *hv = strada_new_hash();
+        strada_hash_set_take(hv->value.hv, "w", strada_new_num(w));
+        strada_hash_set_take(hv->value.hv, "h", strada_new_num(h));
+        return strada_ref_create_take(hv);
+    }
+}
+
+func bridge_draw_vt(int $ctx, int $vt, num $aw, num $ah, str $family, num $size,
+                    int $theme, int $cstyle, int $blink) void {
+    __C__ {
+        char *f = strada_to_str(family);
+        smacs_mac_draw_vt((int64_t)strada_to_int(ctx), (int64_t)strada_to_int(vt),
+                          strada_to_num(aw), strada_to_num(ah),
+                          f, strada_to_num(size),
+                          (int)strada_to_int(theme), (int)strada_to_int(cstyle),
+                          (int)strada_to_int(blink));
+        free(f);
+    }
+}
+
+func bridge_is_dark_mode() int {
+    __C__ {
+        return strada_new_int(smacs_mac_is_dark_mode());
+    }
+}
+
+func bridge_set_fixed_height(int $ctrl, num $h) void {
+    __C__ {
+        smacs_mac_set_fixed_height((int64_t)strada_to_int(ctrl), strada_to_num(h));
+    }
+}
+
+func bridge_set_fixed_width(int $ctrl, num $w) void {
+    __C__ {
+        smacs_mac_set_fixed_width((int64_t)strada_to_int(ctrl), strada_to_num(w));
+    }
+}
+
+func bridge_draw_tabs(int $ctx, num $aw, num $ah, str $spec, int $active, int $theme) void {
+    __C__ {
+        char *sp = strada_to_str(spec);
+        smacs_mac_draw_tabs((int64_t)strada_to_int(ctx), strada_to_num(aw), strada_to_num(ah),
+                            sp, (int)strada_to_int(active), (int)strada_to_int(theme));
+        free(sp);
+    }
+}
+
+func bridge_tab_hit(num $x, num $y) scalar {
+    __C__ {
+        int act = 0;
+        int idx = smacs_mac_tab_hit(strada_to_num(x), strada_to_num(y), &act);
+        StradaValue *hv = strada_new_hash();
+        strada_hash_set_take(hv->value.hv, "idx", strada_new_int(idx));
+        strada_hash_set_take(hv->value.hv, "action", strada_new_int(act));
+        return strada_ref_create_take(hv);
+    }
+}
+
+func bridge_set_scroll_info(int $sy, int $vis, int $total) void {
+    __C__ {
+        smacs_mac_set_scroll_info((int)strada_to_int(sy), (int)strada_to_int(vis), (int)strada_to_int(total));
+    }
+}
+
+func bridge_scroll_line_for_y(num $y, num $ah) int {
+    __C__ {
+        return strada_new_int(smacs_mac_scroll_line_for_y(strada_to_num(y), strada_to_num(ah)));
+    }
+}
+
+func bridge_rebuild_recent_menu(str $newline_paths) void {
+    __C__ {
+        char *p = strada_to_str(newline_paths);
+        smacs_mac_rebuild_recent_menu(p);
+        free(p);
+    }
+}
+
+func bridge_pop_clear_recent() int {
+    __C__ {
+        return strada_new_int(smacs_mac_pop_clear_recent());
+    }
+}
+
+func bridge_print_file(str $filepath, str $title, str $family, num $size) void {
+    __C__ {
+        char *fp = strada_to_str(filepath);
+        char *ti = strada_to_str(title);
+        char *ff = strada_to_str(family);
+        smacs_mac_print_file(fp, ti, ff, strada_to_num(size));
+        free(fp); free(ti); free(ff);
+    }
+}
+
+func bridge_focus_area() void {
+    __C__ { smacs_mac_focus_area(); }
+}
+
+func bridge_set_find_open(int $open) void {
+    __C__ { smacs_mac_set_find_open((int)strada_to_int(open)); }
+}
+
+func bridge_pop_find_esc() int {
+    __C__ { return strada_new_int(smacs_mac_pop_find_esc()); }
+}
+
+func bridge_launch_new_window() void {
+    __C__ { smacs_mac_launch_new_window(); }
+}
+
+func bridge_comp_update(int $row, int $col, int $sel, int $tot, str $prefix, str $items,
+                        str $family, num $size, int $theme) void {
+    __C__ {
+        char *px = strada_to_str(prefix);
+        char *it = strada_to_str(items);
+        char *ff = strada_to_str(family);
+        smacs_mac_comp_update((int)strada_to_int(row), (int)strada_to_int(col),
+                              (int)strada_to_int(sel), (int)strada_to_int(tot),
+                              px, it, ff, strada_to_num(size), (int)strada_to_int(theme));
+        free(px); free(it); free(ff);
+    }
+}
+
+func bridge_comp_hide() void {
+    __C__ { smacs_mac_comp_hide(); }
+}
+
+func bridge_pop_comp_accept() int {
+    __C__ { return strada_new_int(smacs_mac_comp_pop_accept()); }
+}
+
+func refresh_comp_popup(scalar $st) void {
+    if (($st->{"comp_visible"} // 0) == 1) {
+        bridge_comp_update($st->{"comp_row"}, $st->{"comp_col"},
+                           $st->{"comp_sel"}, $st->{"comp_tot"},
+                           $st->{"comp_prefix"}, $st->{"comp_items"},
+                           $st->{"font_family"}, 0.0 + $st->{"font_size"},
+                           $st->{"theme"});
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Path, Config, Recent Files & Session helpers
+# ---------------------------------------------------------------------------
+
+func file_exists(str $p) int {
+    if (length($p) == 0) { return 0; }
+    my scalar $st = core::stat($p);
+    return defined($st) ? 1 : 0;
+}
+
+func is_dir_path(str $p) int {
+    if (length($p) == 0) { return 0; }
+    my scalar $st = core::stat($p);
+    if (!defined($st)) { return 0; }
+    return (($st->{"mode"} & 0170000) == 0040000) ? 1 : 0;
+}
+
+func path_dirname_local(str $p) str {
+    if (length($p) == 0 || $p eq "/") { return "/"; }
+    my int $sl = -1;
+    my int $i = 0;
+    while ($i < length($p)) {
+        if (substr($p, $i, 1) eq "/") { $sl = $i; }
+        $i = $i + 1;
+    }
+    if ($sl < 0) { return "."; }
+    if ($sl == 0) { return "/"; }
+    return substr($p, 0, $sl);
+}
+
+func prefs_path() str {
+    my str $home = core::getenv("HOME");
+    if (length($home) == 0) { return ""; }
+    return $home . "/.smacs-gui.conf";
+}
+
+func recent_path() str {
+    my str $home = core::getenv("HOME");
+    if (length($home) == 0) { return ""; }
+    return $home . "/.smacs-recent";
+}
+
+func session_dir() str {
+    my str $home = core::getenv("HOME");
+    if (length($home) == 0) { return ""; }
+    return $home . "/.smacs-session";
+}
+
+func load_prefs(scalar $st) void {
+    my str $p = prefs_path();
+    if (length($p) == 0 || file_exists($p) == 0) { return; }
+    my scalar $fh = core::open($p, "r");
+    if (!defined($fh)) { return; }
+    my str $line = <$fh>;
+    while (defined($line)) {
+        $line = trim($line);
+        if (length($line) > 0 && substr($line, 0, 1) ne "#") {
+            my int $eq = index($line, "=");
+            if ($eq > 0) {
+                my str $k = trim(substr($line, 0, $eq));
+                my str $v = trim(substr($line, $eq + 1));
+                if ($k eq "font-family" && length($v) > 0) {
+                    $st->{"font_family"} = $v;
+                } elsif ($k eq "font-size") {
+                    my int $fs = core::atoi($v);
+                    if ($fs >= 10 && $fs <= 28) { $st->{"font_size"} = $fs; }
+                } elsif ($k eq "theme") {
+                    my int $th = core::atoi($v);
+                    if ($th >= 0 && $th <= 4) { $st->{"theme"} = $th; }
+                } elsif ($k eq "cursor-style") {
+                    my int $cs = core::atoi($v);
+                    if ($cs >= 0 && $cs <= 1) { $st->{"cursor_style"} = $cs; }
+                } elsif ($k eq "window-width") {
+                    my int $ww = core::atoi($v);
+                    if ($ww >= 500 && $ww <= 3200) { $st->{"win_w"} = $ww; }
+                } elsif ($k eq "window-height") {
+                    my int $wh = core::atoi($v);
+                    if ($wh >= 350 && $wh <= 2000) { $st->{"win_h"} = $wh; }
+                } elsif ($k eq "restore-session") {
+                    $st->{"restore_session"} = (core::atoi($v) != 0) ? 1 : 0;
+                } elsif ($k eq "autosave") {
+                    $st->{"autosave"} = (core::atoi($v) != 0) ? 1 : 0;
+                } elsif ($k eq "show-tabs") {
+                    $st->{"show_tabs"} = (core::atoi($v) != 0) ? 1 : 0;
+                }
+            }
+        }
+        $line = <$fh>;
+    }
+    core::close($fh);
+}
+
+func save_prefs(scalar $st) void {
+    my str $p = prefs_path();
+    if (length($p) == 0) { return; }
+    my scalar $fh = core::open($p, "w");
+    if (!defined($fh)) { return; }
+    say($fh, "# Smacs macOS GUI preferences");
+    say($fh, "font-family = " . $st->{"font_family"});
+    say($fh, "font-size = " . $st->{"font_size"});
+    say($fh, "theme = " . $st->{"theme"});
+    say($fh, "cursor-style = " . $st->{"cursor_style"});
+    say($fh, "window-width = " . $st->{"win_w"});
+    say($fh, "window-height = " . $st->{"win_h"});
+    say($fh, "restore-session = " . $st->{"restore_session"});
+    say($fh, "autosave = " . $st->{"autosave"});
+    say($fh, "show-tabs = " . $st->{"show_tabs"});
+    core::close($fh);
+}
+
+func load_recent(scalar $st) void {
+    my scalar $list = [];
+    my str $rp = recent_path();
+    if (length($rp) > 0 && file_exists($rp) == 1) {
+        my scalar $fh = core::open($rp, "r");
+        if (defined($fh)) {
+            my str $line = <$fh>;
+            while (defined($line)) {
+                $line = trim($line);
+                if (length($line) > 0 && file_exists($line) == 1) {
+                    push(@$list, $line);
+                    if (scalar(@$list) >= 15) { last; }
+                }
+                $line = <$fh>;
+            }
+            core::close($fh);
+        }
+    }
+    $st->{"recent"} = $list;
+}
+
+func save_recent(scalar $st) void {
+    my str $rp = recent_path();
+    if (length($rp) == 0) { return; }
+    my scalar $list = $st->{"recent"};
+    my scalar $fh = core::open($rp, "w");
+    if (!defined($fh)) { return; }
+    my int $i = 0;
+    while ($i < scalar(@$list)) {
+        say($fh, $list->[$i]);
+        $i = $i + 1;
+    }
+    core::close($fh);
+}
+
+func add_recent_file(scalar $st, str $path) void {
+    if (length($path) == 0 || file_exists($path) == 0 || is_dir_path($path) == 1) { return; }
+    my scalar $old = $st->{"recent"};
+    my scalar $new_list = [$path];
+    my int $i = 0;
+    while ($i < scalar(@$old)) {
+        if ($old->[$i] ne $path) {
+            push(@$new_list, $old->[$i]);
+            if (scalar(@$new_list) >= 15) { last; }
+        }
+        $i = $i + 1;
+    }
+    $st->{"recent"} = $new_list;
+    save_recent($st);
+    bridge_rebuild_recent_menu(join("\n", @$new_list));
+}
+
+func resolved_is_dark(scalar $st) int {
+    my int $th = $st->{"theme"};
+    if ($th == 4) { return bridge_is_dark_mode(); }
+    if ($th == 1 || $th == 3) { return 0; }
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Terminal & Command helpers
+# ---------------------------------------------------------------------------
+
+func send_raw(scalar $st, str $bytes) void {
+    my int $vt = $st->{"vt"};
+    if ($vt == 0 || length($bytes) == 0) { return; }
+    Smacs::Term::send_bytes($vt, $bytes);
+    $st->{"blink_on"} = 1;
+    $st->{"blink_ticks"} = 0;
+}
+
+func send_guicmd(scalar $st, str $payload) void {
+    send_raw($st, chr(27) . "_" . $payload . chr(7));
+}
+
+func do_paste(scalar $st) void {
+    my str $clip = bridge_clipboard_get();
+    if (length($clip) == 0) { return; }
+    send_raw($st, chr(27) . "[200~" . $clip . chr(27) . "[201~");
+}
+
+func sync_theme_checkmarks(int $theme_id) void {
+    bridge_set_menu_checked("View", "Theme: Dark (Slate)", ($theme_id == 0) ? 1 : 0);
+    bridge_set_menu_checked("View", "Theme: Light (Notepad)", ($theme_id == 1) ? 1 : 0);
+    bridge_set_menu_checked("View", "Theme: Solarized Dark", ($theme_id == 2) ? 1 : 0);
+    bridge_set_menu_checked("View", "Theme: Solarized Light", ($theme_id == 3) ? 1 : 0);
+    bridge_set_menu_checked("View", "Theme: System (Auto)", ($theme_id == 4) ? 1 : 0);
+}
+
+func apply_font_metrics(scalar $st) void {
+    my scalar $m = bridge_measure_cell($st->{"font_family"}, 0.0 + $st->{"font_size"});
+    $st->{"cell_w"} = $m->{"w"};
+    $st->{"cell_h"} = $m->{"h"};
+    $st->{"need_redraw"} = 1;
+}
+
+func open_find_bar(scalar $st, int $with_replace) void {
+    $st->{"find_open"} = 1;
+    libui::control_show($st->{"find_bar"});
+    if ($with_replace == 1) {
+        libui::control_show($st->{"ent_repl"});
+        libui::control_show($st->{"btn_repl"});
+        libui::control_show($st->{"btn_repl_all"});
+    } else {
+        libui::control_hide($st->{"ent_repl"});
+        libui::control_hide($st->{"btn_repl"});
+        libui::control_hide($st->{"btn_repl_all"});
+    }
+    bridge_set_find_open(1);
+    libui::control_focus($st->{"ent_find"});
+}
+
+func close_find_bar(scalar $st) void {
+    $st->{"find_open"} = 0;
+    libui::control_hide($st->{"find_bar"});
+    bridge_set_find_open(0);
+    bridge_focus_area();
+}
+
+func find_flags_str(scalar $st) str {
+    my str $cs = (libui::checkbox_checked($st->{"chk_case"}) == 1) ? "1" : "0";
+    my str $rx = (libui::checkbox_checked($st->{"chk_regex"}) == 1) ? "1" : "0";
+    return $cs . $rx;
+}
+
+func refresh_sidebar(scalar $st, str $dir) void {
+    if (length($dir) == 0 || is_dir_path($dir) == 0) {
+        $dir = core::getcwd();
+    }
+    $st->{"sidebar_dir"} = $dir;
+    my str $short_dir = $dir;
+    if (length($short_dir) > 26) {
+        $short_dir = "..." . substr($short_dir, length($short_dir) - 23);
+    }
+    libui::label_set_text($st->{"lbl_sidebar_dir"}, $short_dir);
+
+    my array @entries = core::readdir($dir);
+    my array @dirs = ();
+    my array @files = ();
+    my int $i = 0;
+    while ($i < scalar(@entries)) {
+        my str $nm = $entries[$i];
+        if ($nm ne "." && $nm ne ".." && $nm ne ".git" && $nm ne "node_modules") {
+            if (length($nm) > 0 && substr($nm, 0, 1) eq "." && $nm ne ".smacsrc") {
+                # skip hidden dotfiles in tree by default
+            } else {
+                my str $full = ($dir eq "/") ? ("/" . $nm) : ($dir . "/" . $nm);
+                if (is_dir_path($full) == 1) {
+                    push(@dirs, $nm);
+                } else {
+                    push(@files, $nm);
+                }
+            }
+        }
+        $i = $i + 1;
+    }
+    @dirs = sort(@dirs);
+    @files = sort(@files);
+
+    my int $tree = $st->{"tree"};
+    libui::treeview_clear($tree);
+    my scalar $nodes = [];
+
+    my int $di = 0;
+    while ($di < scalar(@dirs)) {
+        my str $dn = $dirs[$di];
+        my str $dp = ($dir eq "/") ? ("/" . $dn) : ($dir . "/" . $dn);
+        libui::treeview_add_node($tree, $dp, $dn . "/", 0);
+        push(@$nodes, { "path" => $dp, "is_dir" => 1 });
+        $di = $di + 1;
+    }
+    my int $fi = 0;
+    while ($fi < scalar(@files)) {
+        my str $fn = $files[$fi];
+        my str $fp = ($dir eq "/") ? ("/" . $fn) : ($dir . "/" . $fn);
+        libui::treeview_add_node($tree, $fp, $fn, 1);
+        push(@$nodes, { "path" => $fp, "is_dir" => 0 });
+        $fi = $fi + 1;
+    }
+    $st->{"tree_nodes"} = $nodes;
+}
+
+func open_prefs_window(scalar $st) void {
+    if ($st->{"prefs_win"} != 0) {
+        libui::control_show($st->{"prefs_win"});
+        return;
+    }
+    my int $pw = libui::new_window("Smacs Preferences", 420, 290, 0);
+    libui::window_set_margined($pw, 1);
+    $st->{"prefs_win"} = $pw;
+
+    my int $vbox = libui::new_vertical_box();
+    libui::box_set_padded($vbox, 1);
+
+    my int $form = libui::new_form();
+    libui::form_set_padded($form, 1);
+
+    my array @fonts = ("Menlo", "SF Mono", "Monaco", "Courier New", "Andale Mono");
+    my int $cmb_font = libui::new_combobox();
+    my int $fi = 0;
+    my int $sel_font = 0;
+    while ($fi < scalar(@fonts)) {
+        libui::combobox_append($cmb_font, $fonts[$fi]);
+        if ($fonts[$fi] eq $st->{"font_family"}) { $sel_font = $fi; }
+        $fi = $fi + 1;
+    }
+    libui::combobox_set_selected($cmb_font, $sel_font);
+
+    my int $spn_size = libui::new_spinbox(10, 28);
+    libui::spinbox_set_value($spn_size, $st->{"font_size"});
+
+    my int $cmb_theme = libui::new_combobox();
+    libui::combobox_append($cmb_theme, "Dark (Slate)");
+    libui::combobox_append($cmb_theme, "Light (Notepad)");
+    libui::combobox_append($cmb_theme, "Solarized Dark");
+    libui::combobox_append($cmb_theme, "Solarized Light");
+    libui::combobox_append($cmb_theme, "System (Auto)");
+    libui::combobox_set_selected($cmb_theme, $st->{"theme"});
+
+    my int $cmb_cur = libui::new_combobox();
+    libui::combobox_append($cmb_cur, "Bar (Notepad)");
+    libui::combobox_append($cmb_cur, "Block (Emacs)");
+    libui::combobox_set_selected($cmb_cur, $st->{"cursor_style"});
+
+    my int $chk_restore = libui::new_checkbox("Restore open tabs on launch");
+    libui::checkbox_set_checked($chk_restore, $st->{"restore_session"});
+    my int $chk_auto = libui::new_checkbox("Periodic session & unsaved backup (30s)");
+    libui::checkbox_set_checked($chk_auto, $st->{"autosave"});
+
+    libui::form_append($form, "Font Family:", $cmb_font, 0);
+    libui::form_append($form, "Font Size:", $spn_size, 0);
+    libui::form_append($form, "Theme:", $cmb_theme, 0);
+    libui::form_append($form, "Cursor Style:", $cmb_cur, 0);
+    libui::form_append($form, "Startup:", $chk_restore, 0);
+    libui::form_append($form, "Recovery:", $chk_auto, 0);
+
+    my int $btn_row = libui::new_horizontal_box();
+    libui::box_set_padded($btn_row, 1);
+    my int $btn_apply = libui::new_button("Save & Apply");
+    my int $btn_close = libui::new_button("Close");
+
+    libui::button_on_clicked($btn_apply, func (int $b) void {
+        my int $fidx = libui::combobox_selected($cmb_font);
+        if ($fidx >= 0 && $fidx < scalar(@fonts)) {
+            $st->{"font_family"} = $fonts[$fidx];
+        }
+        $st->{"font_size"} = libui::spinbox_value($spn_size);
+        $st->{"theme"} = libui::combobox_selected($cmb_theme);
+        $st->{"cursor_style"} = libui::combobox_selected($cmb_cur);
+        $st->{"restore_session"} = libui::checkbox_checked($chk_restore);
+        $st->{"autosave"} = libui::checkbox_checked($chk_auto);
+        sync_theme_checkmarks($st->{"theme"});
+        apply_font_metrics($st);
+        save_prefs($st);
+        libui::area_queue_redraw_all($st->{"area"});
+        if ($st->{"tab_area"} != 0) {
+            libui::area_queue_redraw_all($st->{"tab_area"});
+        }
+        if ($st->{"md_visible"} == 1) {
+            $st->{"md_dirty_ticks"} = 1;
+        }
+        refresh_comp_popup($st);
+    });
+
+    libui::button_on_clicked($btn_close, func (int $b) void {
+        $st->{"prefs_win"} = 0;
+        libui::control_destroy($pw);
+    });
+
+    libui::window_on_closing($pw, func (int $w) int {
+        $st->{"prefs_win"} = 0;
+        return 1;
+    });
+
+    libui::box_append($btn_row, $btn_apply, 1);
+    libui::box_append($btn_row, $btn_close, 1);
+    libui::box_append($vbox, $form, 1);
+    libui::box_append($vbox, $btn_row, 0);
+    libui::window_set_child($pw, $vbox);
+    libui::control_show($pw);
+}
+
+func request_quit(scalar $st) void {
+    if ($st->{"quit_requested"} == 1) { return; }
+    $st->{"quit_requested"} = 1;
+    send_guicmd($st, "quit-check");
+}
+
+func point_to_grid(scalar $st, num $x, num $y) scalar {
+    my num $cw = $st->{"cell_w"};
+    my num $ch = $st->{"cell_h"};
+    if ($cw < 1.0) { $cw = 8.4; }
+    if ($ch < 1.0) { $ch = 17.0; }
+    my int $col = int(($x - 8.0) / $cw) + 1;
+    my int $row = int(($y - 6.0) / $ch) + 1;
+    if ($col < 1) { $col = 1; }
+    if ($row < 1) { $row = 1; }
+    if ($col > $st->{"cols"}) { $col = $st->{"cols"}; }
+    if ($row > $st->{"rows"}) { $row = $st->{"rows"}; }
+    return { "col" => $col, "row" => $row };
+}
+
+func main() int {
+    libui::init_or_die();
+
+    my str $exe_dir = bridge_exe_dir();
+    my str $core_exe = $exe_dir . "/smacs-core";
+    if (file_exists($core_exe) == 0) {
+        if (file_exists($exe_dir . "/../smacs") == 1) {
+            $core_exe = $exe_dir . "/../smacs";
+        } else {
+            $core_exe = "/usr/local/bin/smacs";
+        }
+    }
+
+    my str $datadir = "";
+    if (file_exists($exe_dir . "/../Resources/syntax") == 1) {
+        $datadir = $exe_dir . "/../Resources";
+    } elsif (file_exists($exe_dir . "/../syntax") == 1) {
+        $datadir = $exe_dir . "/..";
+    }
+
+    my str $icon_path = $exe_dir . "/../Resources/AppIcon.icns";
+    if (file_exists($icon_path) == 0) {
+        $icon_path = $exe_dir . "/AppIcon.icns";
+    }
+
+    my int $smoke_test = 0;
+    my int $new_window = 0;
+    my array @pass_files = ();
+    my array @raw_args = core::argv();
+    my int $ai = 0;
+    while ($ai < scalar(@raw_args)) {
+        my str $a = $raw_args[$ai];
+        if ($a eq "--smoke-test") {
+            $smoke_test = 1;
+        } elsif ($a eq "--new-window") {
+            $new_window = 1;
+        } elsif (length($a) >= 5 && substr($a, 0, 5) eq "-psn_") {
+            # Ignore macOS LaunchServices process serial number flag
+        } else {
+            push(@pass_files, $a);
+        }
+        $ai = $ai + 1;
+    }
+
+    my hash %state = (
+        "vt" => 0,
+        "win" => 0,
+        "area" => 0,
+        "tab_area" => 0,
+        "find_bar" => 0,
+        "ent_find" => 0,
+        "ent_repl" => 0,
+        "btn_repl" => 0,
+        "btn_repl_all" => 0,
+        "chk_case" => 0,
+        "chk_regex" => 0,
+        "sidebar_box" => 0,
+        "lbl_sidebar_dir" => 0,
+        "tree" => 0,
+        "tree_nodes" => [],
+        "sidebar_visible" => 0,
+        "sidebar_dir" => "",
+        "md_box" => 0,
+        "md_browser" => 0,
+        "md_visible" => 0,
+        "md_dirty_ticks" => 0,
+        "prefs_win" => 0,
+        "font_family" => "Menlo",
+        "font_size" => 14,
+        "theme" => 0,
+        "cursor_style" => 0,
+        "win_w" => 1040,
+        "win_h" => 720,
+        "win_title" => "Smacs",
+        "cols" => 110,
+        "rows" => 40,
+        "cell_w" => 8.4,
+        "cell_h" => 17.0,
+        "blink_on" => 1,
+        "blink_ticks" => 0,
+        "need_redraw" => 1,
+        "dirty" => 0,
+        "dragging" => 0,
+        "drag_col" => 0,
+        "drag_row" => 0,
+        "sb_sy" => 0,
+        "sb_vis" => 40,
+        "sb_total" => 1,
+        "sb_dragging" => 0,
+        "tabs_active" => 0,
+        "tabs_spec" => "0|0|*scratch*",
+        "show_tabs" => 1,
+        "find_open" => 0,
+        "recent" => [],
+        "cur_file" => "",
+        "cur_dir" => "",
+        "mode" => "Text",
+        "restore_session" => 1,
+        "autosave" => 1,
+        "session_restored" => 0,
+        "autosave_ticks" => 0,
+        "dark_poll_ticks" => 0,
+        "last_dark" => -1,
+        "fullscreen" => 0,
+        "comp_visible" => 0,
+        "comp_row" => 1,
+        "comp_col" => 1,
+        "comp_sel" => 0,
+        "comp_tot" => 0,
+        "comp_prefix" => "",
+        "comp_items" => "",
+        "quit_requested" => 0,
+        "smoke_ticks" => 0,
+        "drawn_once" => 0
+    );
+    load_prefs(\%state);
+    load_recent(\%state);
+    my scalar $m0 = bridge_measure_cell($state{"font_family"}, 0.0 + $state{"font_size"});
+    $state{"cell_w"} = $m0->{"w"};
+    $state{"cell_h"} = $m0->{"h"};
+    $state{"last_dark"} = bridge_is_dark_mode();
+
+    # -----------------------------------------------------------------------
+    # Build Native macOS Menu Bar (must happen before new_window(..., 1))
+    # -----------------------------------------------------------------------
+    my int $m_file = libui::new_menu("File");
+    my int $mi_about = libui::menu_append_about_item($m_file);
+    my int $mi_prefs = libui::menu_append_preferences_item($m_file);
+    my int $mi_quit  = libui::menu_append_quit_item($m_file);
+
+    my int $mi_new        = libui::menu_append_item($m_file, "New Note");
+    my int $mi_new_win    = libui::menu_append_item($m_file, "New Window");
+    my int $mi_open       = libui::menu_append_item($m_file, "Open...");
+    my int $mi_open_dir   = libui::menu_append_item($m_file, "Open Directory (Dired)...");
+    my int $mi_open_large = libui::menu_append_item($m_file, "Open Large File...");
+    libui::menu_append_separator($m_file);
+    my int $mi_save       = libui::menu_append_item($m_file, "Save");
+    my int $mi_save_as    = libui::menu_append_item($m_file, "Save As...");
+    my int $mi_revert     = libui::menu_append_item($m_file, "Revert Buffer");
+    libui::menu_append_separator($m_file);
+    my int $mi_print      = libui::menu_append_item($m_file, "Print...");
+    libui::menu_append_separator($m_file);
+    my int $mi_close_buf  = libui::menu_append_item($m_file, "Close Buffer");
+
+    my int $m_edit = libui::new_menu("Edit");
+    my int $mi_undo       = libui::menu_append_item($m_edit, "Undo");
+    my int $mi_redo       = libui::menu_append_item($m_edit, "Redo");
+    libui::menu_append_separator($m_edit);
+    my int $mi_cut        = libui::menu_append_item($m_edit, "Cut");
+    my int $mi_copy       = libui::menu_append_item($m_edit, "Copy");
+    my int $mi_paste      = libui::menu_append_item($m_edit, "Paste");
+    my int $mi_sel_all    = libui::menu_append_item($m_edit, "Select All");
+    libui::menu_append_separator($m_edit);
+    my int $mi_kill_line  = libui::menu_append_item($m_edit, "Kill Line");
+    my int $mi_cmt        = libui::menu_append_item($m_edit, "Comment Region");
+    my int $mi_uncmt      = libui::menu_append_item($m_edit, "Uncomment Region");
+    my int $mi_fill       = libui::menu_append_item($m_edit, "Fill Paragraph");
+
+    my int $m_search = libui::new_menu("Search");
+    my int $mi_find       = libui::menu_append_item($m_search, "Find...");
+    my int $mi_find_repl  = libui::menu_append_item($m_search, "Find & Replace...");
+    my int $mi_find_files = libui::menu_append_item($m_search, "Find in Files...");
+    my int $mi_isearch    = libui::menu_append_item($m_search, "Incremental Search (C-s)");
+    my int $mi_goto_line  = libui::menu_append_item($m_search, "Go to Line...");
+
+    my int $m_view = libui::new_menu("View");
+    my int $mi_split_h    = libui::menu_append_item($m_view, "Split Horizontally");
+    my int $mi_split_v    = libui::menu_append_item($m_view, "Split Vertically");
+    my int $mi_one_win    = libui::menu_append_item($m_view, "Single Window");
+    my int $mi_other_win  = libui::menu_append_item($m_view, "Switch Window");
+    libui::menu_append_separator($m_view);
+    my int $mi_linum      = libui::menu_append_check_item($m_view, "Line Numbers");
+    my int $mi_wrap       = libui::menu_append_check_item($m_view, "Word Wrap");
+    my int $mi_which_fn   = libui::menu_append_check_item($m_view, "Which Function");
+    my int $mi_hex        = libui::menu_append_check_item($m_view, "Hex Mode");
+    libui::menu_append_separator($m_view);
+    my int $mi_tabs       = libui::menu_append_check_item($m_view, "Tab Bar");
+    my int $mi_sidebar    = libui::menu_append_check_item($m_view, "File Tree Sidebar");
+    my int $mi_md_prev    = libui::menu_append_check_item($m_view, "Markdown Preview");
+    libui::menu_append_separator($m_view);
+    my int $mi_th_dark    = libui::menu_append_check_item($m_view, "Theme: Dark (Slate)");
+    my int $mi_th_light   = libui::menu_append_check_item($m_view, "Theme: Light (Notepad)");
+    my int $mi_th_sdark   = libui::menu_append_check_item($m_view, "Theme: Solarized Dark");
+    my int $mi_th_slight  = libui::menu_append_check_item($m_view, "Theme: Solarized Light");
+    my int $mi_th_auto    = libui::menu_append_check_item($m_view, "Theme: System (Auto)");
+    libui::menu_append_separator($m_view);
+    my int $mi_zoom_in    = libui::menu_append_item($m_view, "Zoom In");
+    my int $mi_zoom_out   = libui::menu_append_item($m_view, "Zoom Out");
+    my int $mi_zoom_rst   = libui::menu_append_item($m_view, "Reset Zoom");
+    my int $mi_fullscr    = libui::menu_append_item($m_view, "Toggle Fullscreen");
+
+    my int $m_buf = libui::new_menu("Buffers");
+    my int $mi_buf_list   = libui::menu_append_item($m_buf, "Buffer List (*Buffers*)");
+    my int $mi_buf_next   = libui::menu_append_item($m_buf, "Next Buffer");
+    my int $mi_buf_prev   = libui::menu_append_item($m_buf, "Previous Buffer");
+    libui::menu_append_separator($m_buf);
+    my int $mi_dired      = libui::menu_append_item($m_buf, "File Browser (Dired)");
+    my int $mi_term       = libui::menu_append_item($m_buf, "New Terminal");
+
+    my int $m_tools = libui::new_menu("Tools");
+    my int $mi_comp_mode  = libui::menu_append_check_item($m_tools, "Code Completion");
+    my int $mi_comp_auto  = libui::menu_append_check_item($m_tools, "Auto-Completion Popup");
+    my int $mi_comp_tab   = libui::menu_append_check_item($m_tools, "Smart TAB Completion");
+    my int $mi_comp_trig  = libui::menu_append_item($m_tools, "Trigger Autocomplete");
+    my int $mi_comp_rel   = libui::menu_append_item($m_tools, "Reload Completions");
+    libui::menu_append_separator($m_tools);
+    my int $mi_git_st     = libui::menu_append_item($m_tools, "Git Status");
+    my int $mi_git_diff   = libui::menu_append_item($m_tools, "Git Diff");
+    libui::menu_append_separator($m_tools);
+    my int $mi_mx         = libui::menu_append_item($m_tools, "Run Command (M-x)...");
+    my int $mi_wc         = libui::menu_append_item($m_tools, "Word & Line Count");
+    libui::menu_append_separator($m_tools);
+    my int $mi_md_text    = libui::menu_append_item($m_tools, "Mode: Text (Notepad)");
+    my int $mi_md_strada  = libui::menu_append_item($m_tools, "Mode: Strada");
+    my int $mi_md_c       = libui::menu_append_item($m_tools, "Mode: C");
+    my int $mi_md_py      = libui::menu_append_item($m_tools, "Mode: Python");
+    my int $mi_md_js      = libui::menu_append_item($m_tools, "Mode: JavaScript");
+    my int $mi_md_md      = libui::menu_append_item($m_tools, "Mode: Markdown");
+    my int $mi_md_sh      = libui::menu_append_item($m_tools, "Mode: Shell");
+
+    my int $m_help = libui::new_menu("Help");
+    my int $mi_h_keys     = libui::menu_append_item($m_help, "Key Bindings");
+    my int $mi_h_desc     = libui::menu_append_item($m_help, "Describe Key");
+    my int $mi_h_about    = libui::menu_append_item($m_help, "About Smacs");
+
+    # -----------------------------------------------------------------------
+    # Create Window & Multi-Pane UI (Tabs, Find Bar, Sidebar, Canvas, Markdown)
+    # -----------------------------------------------------------------------
+    my int $win = libui::new_window("Smacs", $state{"win_w"}, $state{"win_h"}, 1);
+    $state{"win"} = $win;
+    libui::window_set_margined($win, 0);
+    libui::window_center($win);
+
+    my scalar $st_ref = \%state;
+
+    my int $root_vbox = libui::new_vertical_box();
+    libui::box_set_padded($root_vbox, 0);
+
+    # 1. Clickable Buffer Tab Bar (30px fixed height)
+    my int $tab_area = libui::new_area({
+        "draw" => func (int $a, scalar $p) void {
+            bridge_draw_tabs($p->{"context"}, $p->{"area_width"}, $p->{"area_height"},
+                             $st_ref->{"tabs_spec"}, $st_ref->{"tabs_active"}, $st_ref->{"theme"});
+        },
+        "mouse_event" => func (int $a, scalar $ev) void {
+            if ($ev->{"down"} == 1) {
+                my scalar $hit = bridge_tab_hit($ev->{"x"}, $ev->{"y"});
+                my int $act = $hit->{"action"};
+                my int $idx = $hit->{"idx"};
+                if ($act == 1 && $idx >= 0) {
+                    send_guicmd($st_ref, "switch-buf:" . $idx);
+                } elsif ($act == 2 && $idx >= 0) {
+                    send_guicmd($st_ref, "close-buf:" . $idx);
+                } elsif ($act == 3) {
+                    send_guicmd($st_ref, "new");
+                }
+                bridge_focus_area();
+            }
+        }
+    });
+    $state{"tab_area"} = $tab_area;
+    bridge_set_fixed_height($tab_area, 30.0);
+
+    # 2. Collapsible Inline Find & Replace Bar (hidden at startup)
+    my int $find_bar = libui::new_horizontal_box();
+    libui::box_set_padded($find_bar, 1);
+    my int $lbl_find = libui::new_label("Find:");
+    my int $ent_find = libui::new_entry();
+    my int $btn_prev = libui::new_button("Prev");
+    my int $btn_next = libui::new_button("Next");
+    my int $ent_repl = libui::new_entry();
+    my int $btn_repl = libui::new_button("Replace");
+    my int $btn_repl_all = libui::new_button("All");
+    my int $chk_case = libui::new_checkbox("Aa");
+    my int $chk_regex = libui::new_checkbox(".*");
+    my int $btn_find_close = libui::new_button("×");
+
+    libui::box_append($find_bar, $lbl_find, 0);
+    libui::box_append($find_bar, $ent_find, 1);
+    libui::box_append($find_bar, $btn_prev, 0);
+    libui::box_append($find_bar, $btn_next, 0);
+    libui::box_append($find_bar, $ent_repl, 1);
+    libui::box_append($find_bar, $btn_repl, 0);
+    libui::box_append($find_bar, $btn_repl_all, 0);
+    libui::box_append($find_bar, $chk_case, 0);
+    libui::box_append($find_bar, $chk_regex, 0);
+    libui::box_append($find_bar, $btn_find_close, 0);
+
+    $state{"find_bar"} = $find_bar;
+    $state{"ent_find"} = $ent_find;
+    $state{"ent_repl"} = $ent_repl;
+    $state{"btn_repl"} = $btn_repl;
+    $state{"btn_repl_all"} = $btn_repl_all;
+    $state{"chk_case"} = $chk_case;
+    $state{"chk_regex"} = $chk_regex;
+
+    libui::button_on_clicked($btn_next, func (int $b) void {
+        my str $q = libui::entry_text($ent_find);
+        if (length($q) > 0) {
+            send_guicmd($st_ref, "find-next:" . find_flags_str($st_ref) . ":" . $q);
+        }
+    });
+    libui::button_on_clicked($btn_prev, func (int $b) void {
+        my str $q = libui::entry_text($ent_find);
+        if (length($q) > 0) {
+            send_guicmd($st_ref, "find-prev:" . find_flags_str($st_ref) . ":" . $q);
+        }
+    });
+    libui::button_on_clicked($btn_repl, func (int $b) void {
+        my str $q = libui::entry_text($ent_find);
+        my str $r = libui::entry_text($ent_repl);
+        if (length($q) > 0) {
+            send_guicmd($st_ref, "replace-one:" . find_flags_str($st_ref) . ":" . $q . "\t" . $r);
+        }
+    });
+    libui::button_on_clicked($btn_repl_all, func (int $b) void {
+        my str $q = libui::entry_text($ent_find);
+        my str $r = libui::entry_text($ent_repl);
+        if (length($q) > 0) {
+            send_guicmd($st_ref, "replace-all:" . find_flags_str($st_ref) . ":" . $q . "\t" . $r);
+        }
+    });
+    libui::button_on_clicked($btn_find_close, func (int $b) void {
+        close_find_bar($st_ref);
+    });
+
+    # 3. Main Horizontal Workspace: [File Tree Sidebar | Editor Canvas | Markdown Preview]
+    my int $main_hbox = libui::new_horizontal_box();
+    libui::box_set_padded($main_hbox, 0);
+
+    # 3a. Project File Tree Sidebar (240px fixed width, hidden at startup)
+    my int $sidebar_box = libui::new_vertical_box();
+    libui::box_set_padded($sidebar_box, 0);
+    my int $sb_hdr = libui::new_horizontal_box();
+    libui::box_set_padded($sb_hdr, 1);
+    my int $lbl_sb_dir = libui::new_label("Files");
+    my int $btn_sb_up = libui::new_button("Up");
+    my int $btn_sb_open = libui::new_button("Open...");
+    my int $btn_sb_ref = libui::new_button("↻");
+    libui::box_append($sb_hdr, $lbl_sb_dir, 1);
+    libui::box_append($sb_hdr, $btn_sb_up, 0);
+    libui::box_append($sb_hdr, $btn_sb_open, 0);
+    libui::box_append($sb_hdr, $btn_sb_ref, 0);
+    my int $tree = libui::new_treeview("Project Files");
+    libui::box_append($sidebar_box, $sb_hdr, 0);
+    libui::box_append($sidebar_box, $tree, 1);
+    bridge_set_fixed_width($sidebar_box, 240.0);
+
+    $state{"sidebar_box"} = $sidebar_box;
+    $state{"lbl_sidebar_dir"} = $lbl_sb_dir;
+    $state{"tree"} = $tree;
+
+    libui::button_on_clicked($btn_sb_up, func (int $b) void {
+        my str $cur = $st_ref->{"sidebar_dir"};
+        my str $parent = path_dirname_local($cur);
+        if (length($parent) > 0 && is_dir_path($parent) == 1) {
+            refresh_sidebar($st_ref, $parent);
+        }
+    });
+    libui::button_on_clicked($btn_sb_open, func (int $b) void {
+        my scalar $d = libui::open_folder($win);
+        if (defined($d) && length($d) > 0) {
+            refresh_sidebar($st_ref, $d);
+        }
+    });
+    libui::button_on_clicked($btn_sb_ref, func (int $b) void {
+        refresh_sidebar($st_ref, $st_ref->{"sidebar_dir"});
+    });
+    libui::table_on_row_clicked($tree, func (int $tbl, int $row) void {
+        my scalar $nodes = $st_ref->{"tree_nodes"};
+        if ($row < 0 || $row >= scalar(@$nodes)) { return; }
+        my scalar $nd = $nodes->[$row];
+        my str $np = $nd->{"path"} // "";
+        if (length($np) == 0) { return; }
+        if (($nd->{"is_dir"} // 0) == 1) {
+            refresh_sidebar($st_ref, $np);
+        } else {
+            send_guicmd($st_ref, "open:" . $np);
+            bridge_focus_area();
+        }
+    });
+
+    # 3b. Editor Canvas + Vertical Scrollbar Strip
+    my int $area = libui::new_area({
+        "draw" => func (int $a, scalar $p) void {
+            my int $ctx = $p->{"context"};
+            my num $aw = $p->{"area_width"};
+            my num $ah = $p->{"area_height"};
+            my num $cw = $st_ref->{"cell_w"};
+            my num $ch = $st_ref->{"cell_h"};
+            if ($cw < 1.0) { $cw = 8.4; }
+            if ($ch < 1.0) { $ch = 17.0; }
+
+            my num $sb_reserve = ($st_ref->{"sb_total"} > $st_ref->{"sb_vis"}) ? 14.0 : 0.0;
+            my int $ncols = int(($aw - 16.0 - $sb_reserve) / $cw);
+            my int $nrows = int(($ah - 12.0) / $ch);
+            if ($ncols < 20) { $ncols = 20; }
+            if ($nrows < 6) { $nrows = 6; }
+
+            my int $vt = $st_ref->{"vt"};
+            if ($vt != 0 && ($ncols != $st_ref->{"cols"} || $nrows != $st_ref->{"rows"})) {
+                $st_ref->{"cols"} = $ncols;
+                $st_ref->{"rows"} = $nrows;
+                Smacs::Term::resize($vt, $nrows, $ncols);
+                Smacs::Term::poll_output($vt);
+            }
+
+            bridge_draw_vt($ctx, $vt, $aw, $ah,
+                           $st_ref->{"font_family"}, 0.0 + $st_ref->{"font_size"},
+                           $st_ref->{"theme"}, $st_ref->{"cursor_style"},
+                           $st_ref->{"blink_on"});
+            $st_ref->{"drawn_once"} = 1;
+        },
+        "mouse_event" => func (int $a, scalar $ev) void {
+            my int $down = $ev->{"down"};
+            my int $up = $ev->{"up"};
+            my int $held = $ev->{"held"};
+            my num $ex = $ev->{"x"};
+            my num $ey = $ev->{"y"};
+            my num $aw = $ev->{"area_width"};
+            my num $ah = $ev->{"area_height"};
+
+            # Drag/click on native vertical scrollbar strip (rightmost 16px)
+            if ($st_ref->{"sb_total"} > $st_ref->{"sb_vis"}) {
+                if ($down == 1 && $ex >= $aw - 16.0) {
+                    $st_ref->{"sb_dragging"} = 1;
+                    my int $sline = bridge_scroll_line_for_y($ey, $ah);
+                    send_guicmd($st_ref, "scroll-to:" . $sline);
+                    return;
+                }
+                if ($st_ref->{"sb_dragging"} == 1) {
+                    if ($up == 1) {
+                        $st_ref->{"sb_dragging"} = 0;
+                        return;
+                    }
+                    if (($held & 1) != 0) {
+                        my int $sline = bridge_scroll_line_for_y($ey, $ah);
+                        send_guicmd($st_ref, "scroll-to:" . $sline);
+                        return;
+                    }
+                }
+            }
+
+            my int $cnt = $ev->{"count"};
+            my int $mods = $ev->{"modifiers"};
+            my scalar $pt = point_to_grid($st_ref, $ex, $ey);
+            my int $col = $pt->{"col"};
+            my int $row = $pt->{"row"};
+
+            if ($down == 1) {
+                bridge_focus_area();
+                my int $btn = (($mods & libui::MOD_SHIFT()) != 0) ? 4 : 0;
+                send_raw($st_ref, chr(27) . "[<" . $btn . ";" . $col . ";" . $row . "M");
+                if ($cnt == 2) {
+                    send_guicmd($st_ref, "select-word");
+                } elsif ($cnt >= 3) {
+                    send_guicmd($st_ref, "select-line");
+                }
+                $st_ref->{"dragging"} = 1;
+                $st_ref->{"drag_col"} = $col;
+                $st_ref->{"drag_row"} = $row;
+            } elsif ($up == 1) {
+                if ($st_ref->{"dragging"} == 1) {
+                    $st_ref->{"dragging"} = 0;
+                    send_raw($st_ref, chr(27) . "[<0;" . $col . ";" . $row . "m");
+                }
+            } elsif (($held & 1) != 0 && $st_ref->{"dragging"} == 1) {
+                if ($col != $st_ref->{"drag_col"} || $row != $st_ref->{"drag_row"}) {
+                    $st_ref->{"drag_col"} = $col;
+                    $st_ref->{"drag_row"} = $row;
+                    send_raw($st_ref, chr(27) . "[<32;" . $col . ";" . $row . "M");
+                }
+            }
+        },
+        "key_event" => func (int $a, scalar $ke) int {
+            # Return 0 so Cmd shortcuts pass cleanly to native macOS menu bar;
+            # NSEvent local monitor handles all editor keystrokes.
+            return 0;
+        }
+    });
+    $state{"area"} = $area;
+
+    # 3c. Live Markdown Preview Pane (420px fixed width, hidden at startup)
+    my int $md_box = libui::new_vertical_box();
+    libui::box_set_padded($md_box, 0);
+    my int $md_hdr = libui::new_horizontal_box();
+    libui::box_set_padded($md_hdr, 1);
+    my int $lbl_md = libui::new_label("Markdown Preview");
+    my int $btn_md_ref = libui::new_button("↻");
+    libui::box_append($md_hdr, $lbl_md, 1);
+    libui::box_append($md_hdr, $btn_md_ref, 0);
+    my int $md_browser = libui::new_browser("", 400);
+    libui::box_append($md_box, $md_hdr, 0);
+    libui::box_append($md_box, $md_browser, 1);
+    bridge_set_fixed_width($md_box, 420.0);
+
+    $state{"md_box"} = $md_box;
+    $state{"md_browser"} = $md_browser;
+
+    my str $md_tmp_path = "/tmp/smacs_md_" . core::getpid() . ".md";
+    my str $print_tmp_path = "/tmp/smacs_print_" . core::getpid() . ".txt";
+
+    libui::button_on_clicked($btn_md_ref, func (int $b) void {
+        send_guicmd($st_ref, "export-md:" . $md_tmp_path);
+    });
+
+    libui::box_append($main_hbox, $sidebar_box, 0);
+    libui::box_append($main_hbox, $area, 1);
+    libui::box_append($main_hbox, $md_box, 0);
+
+    libui::box_append($root_vbox, $tab_area, 0);
+    libui::box_append($root_vbox, $find_bar, 0);
+    libui::box_append($root_vbox, $main_hbox, 1);
+
+    libui::window_set_child($win, $root_vbox);
+
+    # Hide collapsible panels initially
+    libui::control_hide($find_bar);
+    libui::control_hide($sidebar_box);
+    libui::control_hide($md_box);
+    if ($state{"show_tabs"} == 0) {
+        libui::control_hide($tab_area);
+    }
+
+    # Right-click context menu on editor canvas
+    libui::control_on_right_click($area, func (int $ctrl, num $rx, num $ry) void {
+        libui::show_context_menu($ctrl, [
+            {"label" => "Cut", "action" => "cut"},
+            {"label" => "Copy", "action" => "copy"},
+            {"label" => "Paste", "action" => "paste"},
+            {"label" => "Select All", "action" => "select_all"},
+            {"type" => "separator"},
+            {"label" => "Find...", "action" => "find"},
+            {"label" => "Go to Line...", "action" => "goto"},
+            {"label" => "Autocomplete", "action" => "complete"},
+            {"label" => "Comment Region", "action" => "comment"},
+            {"type" => "separator"},
+            {"label" => "Split Horizontally", "action" => "split_h"},
+            {"label" => "Split Vertically", "action" => "split_v"},
+            {"label" => "New Terminal", "action" => "term"}
+        ], func (str $act) void {
+            if ($act eq "cut") { send_guicmd($st_ref, "cut"); }
+            elsif ($act eq "copy") { send_guicmd($st_ref, "copy"); }
+            elsif ($act eq "paste") { do_paste($st_ref); }
+            elsif ($act eq "select_all") { send_guicmd($st_ref, "select-all"); }
+            elsif ($act eq "find") { open_find_bar($st_ref, 0); }
+            elsif ($act eq "goto") {
+                my scalar $g = libui::dialog_prompt($win, "Go to Line", "Line number (or 50%, @offset):", "");
+                if (defined($g) && length($g) > 0) { send_guicmd($st_ref, "goto:" . $g); }
+            } elsif ($act eq "complete") {
+                send_raw($st_ref, chr(27) . "\t");
+            } elsif ($act eq "comment") {
+                send_guicmd($st_ref, "mx:comment-region");
+            } elsif ($act eq "split_h") {
+                send_raw($st_ref, chr(24) . "2");
+            } elsif ($act eq "split_v") {
+                send_raw($st_ref, chr(24) . "3");
+            } elsif ($act eq "term") {
+                send_guicmd($st_ref, "mx:create-terminal");
+            }
+        });
+    });
+
+    # -----------------------------------------------------------------------
+    # Wire native macOS menu shortcuts & actions
+    # -----------------------------------------------------------------------
+    bridge_set_menu_shortcut("App", "Preferences", ",", 0, 0, 0);
+    bridge_set_menu_shortcut("App", "Quit", "q", 0, 0, 0);
+
+    bridge_set_menu_shortcut("File", "New Note", "n", 0, 0, 0);
+    bridge_set_menu_shortcut("File", "New Window", "n", 1, 0, 0);
+    bridge_set_menu_shortcut("File", "Open...", "o", 0, 0, 0);
+    bridge_set_menu_shortcut("File", "Open Directory (Dired)...", "o", 1, 0, 0);
+    bridge_set_menu_shortcut("File", "Open Large File...", "o", 0, 1, 0);
+    bridge_set_menu_shortcut("File", "Save", "s", 0, 0, 0);
+    bridge_set_menu_shortcut("File", "Save As...", "s", 1, 0, 0);
+    bridge_set_menu_shortcut("File", "Print...", "p", 0, 0, 0);
+    bridge_set_menu_shortcut("File", "Close Buffer", "w", 0, 0, 0);
+
+    bridge_set_menu_shortcut("Edit", "Undo", "z", 0, 0, 0);
+    bridge_set_menu_shortcut("Edit", "Redo", "z", 1, 0, 0);
+    bridge_set_menu_shortcut("Edit", "Cut", "x", 0, 0, 0);
+    bridge_set_menu_shortcut("Edit", "Copy", "c", 0, 0, 0);
+    bridge_set_menu_shortcut("Edit", "Paste", "v", 0, 0, 0);
+    bridge_set_menu_shortcut("Edit", "Select All", "a", 0, 0, 0);
+
+    bridge_set_menu_shortcut("Search", "Find...", "f", 0, 0, 0);
+    bridge_set_menu_shortcut("Search", "Find & Replace...", "f", 0, 1, 0);
+    bridge_set_menu_shortcut("Search", "Find in Files...", "f", 1, 0, 0);
+    bridge_set_menu_shortcut("Search", "Go to Line...", "l", 0, 0, 0);
+
+    bridge_set_menu_shortcut("View", "File Tree Sidebar", "s", 0, 1, 0);
+    bridge_set_menu_shortcut("View", "Markdown Preview", "m", 1, 0, 0);
+    bridge_set_menu_shortcut("View", "Zoom In", "=", 0, 0, 0);
+    bridge_set_menu_shortcut("View", "Zoom Out", "-", 0, 0, 0);
+    bridge_set_menu_shortcut("View", "Reset Zoom", "0", 0, 0, 0);
+    bridge_set_menu_shortcut("View", "Toggle Fullscreen", "f", 0, 0, 1);
+
+    bridge_set_menu_shortcut("Buffers", "Next Buffer", "]", 1, 0, 0);
+    bridge_set_menu_shortcut("Buffers", "Previous Buffer", "[", 1, 0, 0);
+
+    bridge_set_menu_shortcut("Tools", "Run Command (M-x)...", "p", 1, 0, 0);
+    sync_theme_checkmarks($state{"theme"});
+    bridge_set_menu_checked("View", "Tab Bar", $state{"show_tabs"});
+    bridge_set_menu_checked("View", "File Tree Sidebar", 0);
+    bridge_set_menu_checked("View", "Markdown Preview", 0);
+    bridge_rebuild_recent_menu(join("\n", @{$state{"recent"}}));
+
+    # App & File handlers
+    libui::menu_item_on_clicked($mi_about, func (int $mi, int $w) void {
+        libui::msg_box($win, "Smacs for macOS",
+                       "Smacs v0.2.0 — Native Cocoa Emacs-like editor & Notepad.\nBuilt with Strada + libui-ng.");
+    });
+    libui::menu_item_on_clicked($mi_prefs, func (int $mi, int $w) void {
+        open_prefs_window($st_ref);
+    });
+    libui::menu_item_on_clicked($mi_new, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "new");
+    });
+    libui::menu_item_on_clicked($mi_new_win, func (int $mi, int $w) void {
+        bridge_launch_new_window();
+    });
+    libui::menu_item_on_clicked($mi_open, func (int $mi, int $w) void {
+        my scalar $p = libui::open_file($win);
+        if (defined($p) && length($p) > 0) { send_guicmd($st_ref, "open:" . $p); }
+    });
+    libui::menu_item_on_clicked($mi_open_dir, func (int $mi, int $w) void {
+        my scalar $p = libui::open_folder($win);
+        if (defined($p) && length($p) > 0) { send_guicmd($st_ref, "open:" . $p); }
+    });
+    libui::menu_item_on_clicked($mi_open_large, func (int $mi, int $w) void {
+        my scalar $p = libui::open_file($win);
+        if (defined($p) && length($p) > 0) { send_guicmd($st_ref, "open-large:" . $p); }
+    });
+    libui::menu_item_on_clicked($mi_save, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "save");
+    });
+    libui::menu_item_on_clicked($mi_save_as, func (int $mi, int $w) void {
+        my scalar $p = libui::save_file($win);
+        if (defined($p) && length($p) > 0) { send_guicmd($st_ref, "saveas:" . $p); }
+    });
+    libui::menu_item_on_clicked($mi_revert, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:revert-buffer");
+    });
+    libui::menu_item_on_clicked($mi_print, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "export-print:" . $print_tmp_path);
+    });
+    libui::menu_item_on_clicked($mi_close_buf, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "close");
+    });
+
+    # Edit handlers
+    libui::menu_item_on_clicked($mi_undo, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(31));
+    });
+    libui::menu_item_on_clicked($mi_redo, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(27) . "/");
+    });
+    libui::menu_item_on_clicked($mi_cut, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "cut");
+    });
+    libui::menu_item_on_clicked($mi_copy, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "copy");
+    });
+    libui::menu_item_on_clicked($mi_paste, func (int $mi, int $w) void {
+        do_paste($st_ref);
+    });
+    libui::menu_item_on_clicked($mi_sel_all, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "select-all");
+    });
+    libui::menu_item_on_clicked($mi_kill_line, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(11));
+    });
+    libui::menu_item_on_clicked($mi_cmt, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:comment-region");
+    });
+    libui::menu_item_on_clicked($mi_uncmt, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:uncomment-region");
+    });
+    libui::menu_item_on_clicked($mi_fill, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:fill-paragraph");
+    });
+
+    # Search handlers
+    libui::menu_item_on_clicked($mi_find, func (int $mi, int $w) void {
+        open_find_bar($st_ref, 0);
+    });
+    libui::menu_item_on_clicked($mi_find_repl, func (int $mi, int $w) void {
+        open_find_bar($st_ref, 1);
+    });
+    libui::menu_item_on_clicked($mi_find_files, func (int $mi, int $w) void {
+        my str $sdir = $st_ref->{"cur_dir"};
+        if (length($sdir) == 0) { $sdir = core::getcwd(); }
+        my scalar $q = libui::dialog_prompt($win, "Find in Files", "Search directory: " . $sdir, "");
+        if (defined($q) && length($q) > 0) {
+            send_guicmd($st_ref, "rgrep:" . $sdir . "\t" . $q);
+        }
+    });
+    libui::menu_item_on_clicked($mi_isearch, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(19));
+    });
+    libui::menu_item_on_clicked($mi_goto_line, func (int $mi, int $w) void {
+        my scalar $g = libui::dialog_prompt($win, "Go to Line", "Line number (or 50%, @offset):", "");
+        if (defined($g) && length($g) > 0) { send_guicmd($st_ref, "goto:" . $g); }
+    });
+
+    # View handlers
+    libui::menu_item_on_clicked($mi_split_h, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(24) . "2");
+    });
+    libui::menu_item_on_clicked($mi_split_v, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(24) . "3");
+    });
+    libui::menu_item_on_clicked($mi_one_win, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(24) . "1");
+    });
+    libui::menu_item_on_clicked($mi_other_win, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(24) . "o");
+    });
+    libui::menu_item_on_clicked($mi_linum, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:line-numbers-mode");
+    });
+    libui::menu_item_on_clicked($mi_wrap, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:visual-line-mode");
+    });
+    libui::menu_item_on_clicked($mi_which_fn, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:which-function-mode");
+    });
+    libui::menu_item_on_clicked($mi_hex, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:hex-mode");
+    });
+    libui::menu_item_on_clicked($mi_tabs, func (int $mi, int $w) void {
+        my int $nv = ($st_ref->{"show_tabs"} == 1) ? 0 : 1;
+        $st_ref->{"show_tabs"} = $nv;
+        if ($nv == 1) { libui::control_show($tab_area); }
+        else { libui::control_hide($tab_area); }
+        bridge_set_menu_checked("View", "Tab Bar", $nv);
+        save_prefs($st_ref);
+    });
+    libui::menu_item_on_clicked($mi_sidebar, func (int $mi, int $w) void {
+        my int $nv = ($st_ref->{"sidebar_visible"} == 1) ? 0 : 1;
+        $st_ref->{"sidebar_visible"} = $nv;
+        if ($nv == 1) {
+            my str $sd = $st_ref->{"cur_dir"};
+            if (length($sd) == 0) { $sd = core::getcwd(); }
+            refresh_sidebar($st_ref, $sd);
+            libui::control_show($sidebar_box);
+        } else {
+            libui::control_hide($sidebar_box);
+        }
+        bridge_set_menu_checked("View", "File Tree Sidebar", $nv);
+        $st_ref->{"need_redraw"} = 1;
+    });
+    libui::menu_item_on_clicked($mi_md_prev, func (int $mi, int $w) void {
+        my int $nv = ($st_ref->{"md_visible"} == 1) ? 0 : 1;
+        $st_ref->{"md_visible"} = $nv;
+        if ($nv == 1) {
+            libui::control_show($md_box);
+            send_guicmd($st_ref, "export-md:" . $md_tmp_path);
+        } else {
+            libui::control_hide($md_box);
+        }
+        bridge_set_menu_checked("View", "Markdown Preview", $nv);
+        $st_ref->{"need_redraw"} = 1;
+    });
+
+    libui::menu_item_on_clicked($mi_th_dark, func (int $mi, int $w) void {
+        $st_ref->{"theme"} = 0; sync_theme_checkmarks(0); save_prefs($st_ref);
+        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
+        refresh_comp_popup($st_ref);
+    });
+    libui::menu_item_on_clicked($mi_th_light, func (int $mi, int $w) void {
+        $st_ref->{"theme"} = 1; sync_theme_checkmarks(1); save_prefs($st_ref);
+        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
+        refresh_comp_popup($st_ref);
+    });
+    libui::menu_item_on_clicked($mi_th_sdark, func (int $mi, int $w) void {
+        $st_ref->{"theme"} = 2; sync_theme_checkmarks(2); save_prefs($st_ref);
+        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
+        refresh_comp_popup($st_ref);
+    });
+    libui::menu_item_on_clicked($mi_th_slight, func (int $mi, int $w) void {
+        $st_ref->{"theme"} = 3; sync_theme_checkmarks(3); save_prefs($st_ref);
+        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
+        refresh_comp_popup($st_ref);
+    });
+    libui::menu_item_on_clicked($mi_th_auto, func (int $mi, int $w) void {
+        $st_ref->{"theme"} = 4; sync_theme_checkmarks(4); save_prefs($st_ref);
+        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
+        refresh_comp_popup($st_ref);
+    });
+
+    libui::menu_item_on_clicked($mi_zoom_in, func (int $mi, int $w) void {
+        if ($st_ref->{"font_size"} < 28) {
+            $st_ref->{"font_size"} = $st_ref->{"font_size"} + 1;
+            apply_font_metrics($st_ref); save_prefs($st_ref);
+            libui::area_queue_redraw_all($area);
+            refresh_comp_popup($st_ref);
+        }
+    });
+    libui::menu_item_on_clicked($mi_zoom_out, func (int $mi, int $w) void {
+        if ($st_ref->{"font_size"} > 10) {
+            $st_ref->{"font_size"} = $st_ref->{"font_size"} - 1;
+            apply_font_metrics($st_ref); save_prefs($st_ref);
+            libui::area_queue_redraw_all($area);
+            refresh_comp_popup($st_ref);
+        }
+    });
+    libui::menu_item_on_clicked($mi_zoom_rst, func (int $mi, int $w) void {
+        $st_ref->{"font_size"} = 14;
+        apply_font_metrics($st_ref); save_prefs($st_ref);
+        libui::area_queue_redraw_all($area);
+        refresh_comp_popup($st_ref);
+    });
+    libui::menu_item_on_clicked($mi_fullscr, func (int $mi, int $w) void {
+        $st_ref->{"fullscreen"} = ($st_ref->{"fullscreen"} == 0) ? 1 : 0;
+        libui::window_set_fullscreen($win, $st_ref->{"fullscreen"});
+    });
+
+    # Buffers handlers
+    libui::menu_item_on_clicked($mi_buf_list, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:buffer-menu");
+    });
+    libui::menu_item_on_clicked($mi_buf_next, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:next-buffer");
+    });
+    libui::menu_item_on_clicked($mi_buf_prev, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:previous-buffer");
+    });
+    libui::menu_item_on_clicked($mi_dired, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:dired");
+    });
+    libui::menu_item_on_clicked($mi_term, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:create-terminal");
+    });
+
+    # Tools handlers
+    libui::menu_item_on_clicked($mi_comp_mode, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:completion-mode");
+    });
+    libui::menu_item_on_clicked($mi_comp_auto, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:completion-auto-mode");
+    });
+    libui::menu_item_on_clicked($mi_comp_tab, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:completion-smart-tab-mode");
+    });
+    libui::menu_item_on_clicked($mi_comp_trig, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(27) . "\t");
+    });
+    libui::menu_item_on_clicked($mi_comp_rel, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:reload-completions");
+    });
+    libui::menu_item_on_clicked($mi_git_st, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:git-status");
+    });
+    libui::menu_item_on_clicked($mi_git_diff, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:git-diff");
+    });
+    libui::menu_item_on_clicked($mi_mx, func (int $mi, int $w) void {
+        my scalar $c = libui::dialog_prompt($win, "Run Command (M-x)", "Command name:", "");
+        if (defined($c) && length($c) > 0) { send_guicmd($st_ref, "mx:" . $c); }
+    });
+    libui::menu_item_on_clicked($mi_wc, func (int $mi, int $w) void {
+        send_guicmd($st_ref, "mx:count-words");
+    });
+    libui::menu_item_on_clicked($mi_md_text, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:text-mode"); });
+    libui::menu_item_on_clicked($mi_md_strada, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:strada-mode"); });
+    libui::menu_item_on_clicked($mi_md_c, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:c-mode"); });
+    libui::menu_item_on_clicked($mi_md_py, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:python-mode"); });
+    libui::menu_item_on_clicked($mi_md_js, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:javascript-mode"); });
+    libui::menu_item_on_clicked($mi_md_md, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:markdown-mode"); });
+    libui::menu_item_on_clicked($mi_md_sh, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:shell-mode"); });
+
+    # Help handlers
+    libui::menu_item_on_clicked($mi_h_keys, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(8) . "b");
+    });
+    libui::menu_item_on_clicked($mi_h_desc, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(8) . "k");
+    });
+    libui::menu_item_on_clicked($mi_h_about, func (int $mi, int $w) void {
+        send_raw($st_ref, chr(8) . "l");
+    });
+
+    # Window resize tracking & close/quit guards
+    libui::window_on_content_size_changed($win, func (int $w) void {
+        my scalar $cs = libui::window_content_size($w);
+        if (defined($cs)) {
+            my int $nw = $cs->{"width"};
+            my int $nh = $cs->{"height"};
+            if ($nw >= 500 && $nh >= 350 && $st_ref->{"fullscreen"} == 0) {
+                $st_ref->{"win_w"} = $nw;
+                $st_ref->{"win_h"} = $nh;
+            }
+        }
+        refresh_comp_popup($st_ref);
+    });
+
+    libui::window_on_closing($win, func (int $w) int {
+        request_quit($st_ref);
+        return 0;
+    });
+    libui::on_should_quit(func () int {
+        request_quit($st_ref);
+        return 0;
+    });
+
+    # -----------------------------------------------------------------------
+    # Spawn smacs-core --gui in PTY
+    # -----------------------------------------------------------------------
+    my array @spawn_args = ("--gui");
+    my int $pi = 0;
+    while ($pi < scalar(@pass_files)) {
+        push(@spawn_args, $pass_files[$pi]);
+        $pi = $pi + 1;
+    }
+    my array @spawn_env = ("SMACS_GUI=1");
+    if (length($datadir) > 0) {
+        push(@spawn_env, "SMACS_DATADIR=" . $datadir);
+    }
+
+    my str $cwd = core::getcwd();
+    if ($cwd eq "/") {
+        my str $home = core::getenv("HOME");
+        if (length($home) > 0) { $cwd = $home; }
+    }
+    $state{"cur_dir"} = $cwd;
+
+    my int $vt = Smacs::Term::spawn_exec($state{"rows"}, $state{"cols"}, $core_exe, \@spawn_args, $cwd, \@spawn_env);
+    if ($vt == 0) {
+        libui::msg_box_error($win, "Smacs Launch Error", "Could not start editor engine: " . $core_exe);
+        libui::control_destroy($win);
+        libui::uninit();
+        return 1;
+    }
+    $state{"vt"} = $vt;
+
+    # Show window, set custom dock icon, and install Cocoa hooks
+    libui::control_show($win);
+    if (file_exists($icon_path) == 1) {
+        bridge_set_app_icon($icon_path);
+    }
+    bridge_install_hooks($win, $area);
+
+    # -----------------------------------------------------------------------
+    # 60fps UI timer: drain keys/Finder/Drop opens, poll PTY, handle OSCs
+    # -----------------------------------------------------------------------
+    libui::timer(16, func () int {
+        my int $v = $st_ref->{"vt"};
+        if ($v == 0) { return 0; }
+
+        # 0. Restore previous session once editor is initialized
+        if ($st_ref->{"session_restored"} == 0 && $st_ref->{"drawn_once"} == 1) {
+            $st_ref->{"session_restored"} = 1;
+            if ($smoke_test == 0 && $new_window == 0 && scalar(@pass_files) == 0 &&
+                $st_ref->{"restore_session"} == 1) {
+                my str $sdir = session_dir();
+                if (length($sdir) > 0 && file_exists($sdir . "/session.tsv") == 1) {
+                    send_guicmd($st_ref, "load-session:" . $sdir);
+                }
+            }
+        }
+
+        # 1. Dismiss Find bar if ESC was pressed inside find text field
+        if (bridge_pop_find_esc() == 1 && $st_ref->{"find_open"} == 1) {
+            close_find_bar($st_ref);
+        }
+
+        # 2. Clear recent menu if requested
+        if (bridge_pop_clear_recent() == 1) {
+            $st_ref->{"recent"} = [];
+            save_recent($st_ref);
+            bridge_rebuild_recent_menu("");
+        }
+
+        # 2b. Check click-accept on native Cocoa completion popup
+        my int $acc_idx = bridge_pop_comp_accept();
+        if ($acc_idx >= 0) {
+            send_guicmd($st_ref, "comp-accept:" . $acc_idx);
+            bridge_focus_area();
+        }
+
+        # 3. Drain native keyboard & scroll wheel events
+        my str $k = bridge_pop_key();
+        while (length($k) > 0) {
+            send_raw($st_ref, $k);
+            $k = bridge_pop_key();
+        }
+
+        # 4. Drain Finder / Drag&Drop / Recent-File open requests
+        my str $of = bridge_pop_open_file();
+        while (length($of) > 0) {
+            send_guicmd($st_ref, "open:" . $of);
+            $of = bridge_pop_open_file();
+        }
+
+        # 5. Poll PTY output
+        my int $changed = Smacs::Term::poll_output($v);
+        if ($changed == 1 && $st_ref->{"md_visible"} == 1) {
+            $st_ref->{"md_dirty_ticks"} = 18;
+        }
+
+        # 6. Process OSC events from smacs-core
+        my str $osc = Smacs::Term::pop_osc($v);
+        while (length($osc) > 0) {
+            if (length($osc) > 2 && substr($osc, 0, 2) eq "0;") {
+                my str $wt = substr($osc, 2);
+                $st_ref->{"win_title"} = $wt;
+                libui::window_set_title($win, $wt);
+            } elsif (length($osc) > 5 && substr($osc, 0, 5) eq "52;c;") {
+                my str $b64 = substr($osc, 5);
+                if (length($b64) > 0 && $b64 ne "?") {
+                    bridge_clipboard_set(core::base64_decode($b64));
+                }
+            } elsif (length($osc) > 4 && substr($osc, 0, 4) eq "777;") {
+                my str $msg = substr($osc, 4);
+                if (length($msg) > 6 && substr($msg, 0, 6) eq "state:") {
+                    my array @f = split(":", substr($msg, 6));
+                    if (scalar(@f) >= 7) {
+                        my int $dirty = core::atoi($f[0]);
+                        $st_ref->{"dirty"} = $dirty;
+                        bridge_set_window_edited($win, $dirty);
+                        bridge_set_menu_checked("View", "Line Numbers", core::atoi($f[1]));
+                        bridge_set_menu_checked("Tools", "Code Completion", core::atoi($f[2]));
+                        bridge_set_menu_checked("Tools", "Auto-Completion Popup", core::atoi($f[3]));
+                        bridge_set_menu_checked("Tools", "Smart TAB Completion", core::atoi($f[4]));
+                        bridge_set_menu_checked("View", "Which Function", core::atoi($f[5]));
+                        bridge_set_menu_checked("View", "Hex Mode", core::atoi($f[6]));
+                    }
+                    if (scalar(@f) >= 8) {
+                        bridge_set_menu_checked("View", "Word Wrap", core::atoi($f[7]));
+                    }
+                    if (scalar(@f) >= 9) {
+                        $st_ref->{"mode"} = $f[8];
+                    }
+                } elsif (length($msg) > 7 && substr($msg, 0, 7) eq "scroll:") {
+                    my array @sf = split(":", substr($msg, 7));
+                    if (scalar(@sf) >= 3) {
+                        my int $nsy = core::atoi($sf[0]);
+                        my int $nvis = core::atoi($sf[1]);
+                        my int $ntot = core::atoi($sf[2]);
+                        $st_ref->{"sb_sy"} = $nsy;
+                        $st_ref->{"sb_vis"} = $nvis;
+                        $st_ref->{"sb_total"} = $ntot;
+                        bridge_set_scroll_info($nsy, $nvis, $ntot);
+                    }
+                } elsif (length($msg) > 5 && substr($msg, 0, 5) eq "tabs:") {
+                    my str $rest = substr($msg, 5);
+                    my int $c1 = index($rest, ":");
+                    if ($c1 > 0) {
+                        $st_ref->{"tabs_active"} = core::atoi(substr($rest, 0, $c1));
+                        $st_ref->{"tabs_spec"} = substr($rest, $c1 + 1);
+                        if ($st_ref->{"show_tabs"} == 1) {
+                            libui::area_queue_redraw_all($tab_area);
+                        }
+                    }
+                } elsif (length($msg) > 5 && substr($msg, 0, 5) eq "file:") {
+                    my str $rest = substr($msg, 5);
+                    my int $tb = index($rest, "\t");
+                    my str $fp = ($tb >= 0) ? substr($rest, 0, $tb) : $rest;
+                    my str $cwd_new = ($tb >= 0) ? substr($rest, $tb + 1) : "";
+                    if (length($fp) > 0 && $fp ne $st_ref->{"cur_file"}) {
+                        add_recent_file($st_ref, $fp);
+                    }
+                    $st_ref->{"cur_file"} = $fp;
+                    if (length($cwd_new) > 0 && $cwd_new ne $st_ref->{"cur_dir"}) {
+                        $st_ref->{"cur_dir"} = $cwd_new;
+                        if ($st_ref->{"sidebar_visible"} == 1) {
+                            refresh_sidebar($st_ref, $cwd_new);
+                        }
+                    }
+                    if ($st_ref->{"md_visible"} == 1) {
+                        $st_ref->{"md_dirty_ticks"} = 2;
+                    }
+                } elsif ($msg eq "comp:0") {
+                    $st_ref->{"comp_visible"} = 0;
+                    bridge_comp_hide();
+                } elsif (length($msg) > 7 && substr($msg, 0, 7) eq "comp:1:") {
+                    my int $tab1 = index($msg, "\t");
+                    my str $hdr = ($tab1 >= 0) ? substr($msg, 5, $tab1 - 5) : substr($msg, 5);
+                    my str $items_tsv = ($tab1 >= 0) ? substr($msg, $tab1 + 1) : "";
+                    my int $c1 = index($hdr, ":");
+                    my int $c2 = ($c1 >= 0) ? index($hdr, ":", $c1 + 1) : -1;
+                    my int $c3 = ($c2 >= 0) ? index($hdr, ":", $c2 + 1) : -1;
+                    my int $c4 = ($c3 >= 0) ? index($hdr, ":", $c3 + 1) : -1;
+                    my int $c5 = ($c4 >= 0) ? index($hdr, ":", $c4 + 1) : -1;
+                    if ($c5 >= 0) {
+                        $st_ref->{"comp_visible"} = 1;
+                        $st_ref->{"comp_row"} = core::atoi(substr($hdr, $c1 + 1, $c2 - $c1 - 1));
+                        $st_ref->{"comp_col"} = core::atoi(substr($hdr, $c2 + 1, $c3 - $c2 - 1));
+                        $st_ref->{"comp_sel"} = core::atoi(substr($hdr, $c3 + 1, $c4 - $c3 - 1));
+                        $st_ref->{"comp_tot"} = core::atoi(substr($hdr, $c4 + 1, $c5 - $c4 - 1));
+                        $st_ref->{"comp_prefix"} = substr($hdr, $c5 + 1);
+                        $st_ref->{"comp_items"} = $items_tsv;
+                        refresh_comp_popup($st_ref);
+                    }
+                } elsif (length($msg) > 9 && substr($msg, 0, 9) eq "md-ready:") {
+                    my str $ep = substr($msg, 9);
+                    if (file_exists($ep) == 1) {
+                        my str $md = core::slurp($ep);
+                        my str $html = Smacs::Markdown::to_html($md, resolved_is_dark($st_ref));
+                        libui::browser_set_html($md_browser, $html);
+                    }
+                } elsif (length($msg) > 12 && substr($msg, 0, 12) eq "print-ready:") {
+                    my str $pp = substr($msg, 12);
+                    if (file_exists($pp) == 1) {
+                        bridge_print_file($pp, $st_ref->{"win_title"},
+                                          $st_ref->{"font_family"}, 0.0 + $st_ref->{"font_size"});
+                    }
+                } elsif ($msg eq "need-save-as") {
+                    my scalar $sp = libui::save_file($win);
+                    if (defined($sp) && length($sp) > 0) {
+                        send_guicmd($st_ref, "saveas:" . $sp);
+                    }
+                } elsif (length($msg) > 6 && substr($msg, 0, 6) eq "dirty:") {
+                    if ($st_ref->{"quit_requested"} == 1) {
+                        $st_ref->{"quit_requested"} = 0;
+                        my int $dcnt = core::atoi(substr($msg, 6));
+                        my int $do_quit = 1;
+                        if ($dcnt > 0) {
+                            $do_quit = libui::dialog_confirm(
+                                $win, "Unsaved Changes",
+                                "You have unsaved changes in " . $dcnt . " buffer(s). Quit without saving?"
+                            );
+                        }
+                        if ($do_quit == 1) {
+                            save_prefs($st_ref);
+                            if ($st_ref->{"restore_session"} == 1 && $smoke_test == 0 && $new_window == 0) {
+                                my str $sdir = session_dir();
+                                if (length($sdir) > 0) {
+                                    send_guicmd($st_ref, "save-session:" . $sdir);
+                                }
+                            }
+                            send_guicmd($st_ref, "force-quit");
+                            core::usleep(80000);
+                            Smacs::Term::poll_output($v);
+                            bridge_remove_hooks();
+                            libui::quit();
+                            return 0;
+                        }
+                    }
+                }
+            }
+            $osc = Smacs::Term::pop_osc($v);
+        }
+
+        # 7. Debounced live Markdown preview export (~300ms)
+        if ($st_ref->{"md_visible"} == 1 && $st_ref->{"md_dirty_ticks"} > 0) {
+            $st_ref->{"md_dirty_ticks"} = $st_ref->{"md_dirty_ticks"} - 1;
+            if ($st_ref->{"md_dirty_ticks"} == 0) {
+                send_guicmd($st_ref, "export-md:" . $md_tmp_path);
+            }
+        }
+
+        # 8. Periodic session autosave (~30s)
+        $st_ref->{"autosave_ticks"} = $st_ref->{"autosave_ticks"} + 1;
+        if ($st_ref->{"autosave_ticks"} >= 1875) {
+            $st_ref->{"autosave_ticks"} = 0;
+            if ($smoke_test == 0 && $new_window == 0 && $st_ref->{"autosave"} == 1) {
+                my str $sdir = session_dir();
+                if (length($sdir) > 0) {
+                    send_guicmd($st_ref, "autosave:" . $sdir);
+                }
+            }
+        }
+
+        # 9. Poll system Dark/Light appearance (~500ms) when Theme is System (Auto)
+        if ($st_ref->{"theme"} == 4) {
+            $st_ref->{"dark_poll_ticks"} = $st_ref->{"dark_poll_ticks"} + 1;
+            if ($st_ref->{"dark_poll_ticks"} >= 30) {
+                $st_ref->{"dark_poll_ticks"} = 0;
+                my int $cur_dark = bridge_is_dark_mode();
+                if ($cur_dark != $st_ref->{"last_dark"}) {
+                    $st_ref->{"last_dark"} = $cur_dark;
+                    $st_ref->{"need_redraw"} = 1;
+                    if ($st_ref->{"show_tabs"} == 1) {
+                        libui::area_queue_redraw_all($tab_area);
+                    }
+                    if ($st_ref->{"md_visible"} == 1) {
+                        $st_ref->{"md_dirty_ticks"} = 1;
+                    }
+                    refresh_comp_popup($st_ref);
+                }
+            }
+        }
+
+        # 10. Exit cleanly if smacs-core terminated (e.g. C-x C-c)
+        if (Smacs::Term::is_alive($v) == 0) {
+            save_prefs($st_ref);
+            bridge_remove_hooks();
+            libui::quit();
+            return 0;
+        }
+
+        # 11. Smoke-test auto exit once alive & rendered
+        if ($smoke_test == 1) {
+            $st_ref->{"smoke_ticks"} = $st_ref->{"smoke_ticks"} + 1;
+            if ($st_ref->{"drawn_once"} == 1 && $st_ref->{"smoke_ticks"} >= 20) {
+                send_guicmd($st_ref, "force-quit");
+                bridge_remove_hooks();
+                libui::quit();
+                return 0;
+            }
+        }
+
+        # 12. Cursor blink (~550ms) & redraw
+        $st_ref->{"blink_ticks"} = $st_ref->{"blink_ticks"} + 1;
+        if ($st_ref->{"blink_ticks"} >= 34) {
+            $st_ref->{"blink_ticks"} = 0;
+            $st_ref->{"blink_on"} = ($st_ref->{"blink_on"} == 1) ? 0 : 1;
+            $st_ref->{"need_redraw"} = 1;
+        }
+        if ($changed == 1 || $st_ref->{"need_redraw"} == 1) {
+            $st_ref->{"need_redraw"} = 0;
+            libui::area_queue_redraw_all($area);
+        }
+        return 1;
+    });
+
+    libui::run();
+
+    if (file_exists($md_tmp_path) == 1) { core::unlink($md_tmp_path); }
+    if (file_exists($print_tmp_path) == 1) { core::unlink($print_tmp_path); }
+
+    bridge_remove_hooks();
+    if ($state{"vt"} != 0) {
+        Smacs::Term::destroy($state{"vt"});
+        $state{"vt"} = 0;
+    }
+    if ($state{"prefs_win"} != 0) {
+        libui::control_destroy($state{"prefs_win"});
+        $state{"prefs_win"} = 0;
+    }
+    if ($state{"win"} != 0) {
+        libui::control_destroy($state{"win"});
+        $state{"win"} = 0;
+    }
+    libui::uninit();
+    return 0;
+}
