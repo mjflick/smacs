@@ -1,7 +1,7 @@
 package main;
 
 use lib "/Users/mflickin/build/strada-ui/libui";
-use libui;
+use StradaGUI::LibUI;
 use lib "../lib";
 use Smacs::Term;
 use Smacs::Markdown;
@@ -495,30 +495,30 @@ func apply_font_metrics(scalar $st) void {
 
 func open_find_bar(scalar $st, int $with_replace) void {
     $st->{"find_open"} = 1;
-    libui::control_show($st->{"find_bar"});
+    StradaGUI::LibUI::control_show($st->{"find_bar"});
     if ($with_replace == 1) {
-        libui::control_show($st->{"ent_repl"});
-        libui::control_show($st->{"btn_repl"});
-        libui::control_show($st->{"btn_repl_all"});
+        StradaGUI::LibUI::control_show($st->{"ent_repl"});
+        StradaGUI::LibUI::control_show($st->{"btn_repl"});
+        StradaGUI::LibUI::control_show($st->{"btn_repl_all"});
     } else {
-        libui::control_hide($st->{"ent_repl"});
-        libui::control_hide($st->{"btn_repl"});
-        libui::control_hide($st->{"btn_repl_all"});
+        StradaGUI::LibUI::control_hide($st->{"ent_repl"});
+        StradaGUI::LibUI::control_hide($st->{"btn_repl"});
+        StradaGUI::LibUI::control_hide($st->{"btn_repl_all"});
     }
     bridge_set_find_open(1);
-    libui::control_focus($st->{"ent_find"});
+    StradaGUI::LibUI::control_focus($st->{"ent_find"});
 }
 
 func close_find_bar(scalar $st) void {
     $st->{"find_open"} = 0;
-    libui::control_hide($st->{"find_bar"});
+    StradaGUI::LibUI::control_hide($st->{"find_bar"});
     bridge_set_find_open(0);
     bridge_focus_area();
 }
 
 func find_flags_str(scalar $st) str {
-    my str $cs = (libui::checkbox_checked($st->{"chk_case"}) == 1) ? "1" : "0";
-    my str $rx = (libui::checkbox_checked($st->{"chk_regex"}) == 1) ? "1" : "0";
+    my str $cs = (StradaGUI::LibUI::checkbox_checked($st->{"chk_case"}) == 1) ? "1" : "0";
+    my str $rx = (StradaGUI::LibUI::checkbox_checked($st->{"chk_regex"}) == 1) ? "1" : "0";
     return $cs . $rx;
 }
 
@@ -531,7 +531,7 @@ func refresh_sidebar(scalar $st, str $dir) void {
     if (length($short_dir) > 26) {
         $short_dir = "..." . substr($short_dir, length($short_dir) - 23);
     }
-    libui::label_set_text($st->{"lbl_sidebar_dir"}, $short_dir);
+    StradaGUI::LibUI::label_set_text($st->{"lbl_sidebar_dir"}, $short_dir);
 
     my array @entries = core::readdir($dir);
     my array @dirs = ();
@@ -557,14 +557,14 @@ func refresh_sidebar(scalar $st, str $dir) void {
     @files = sort(@files);
 
     my int $tree = $st->{"tree"};
-    libui::treeview_clear($tree);
+    StradaGUI::LibUI::treeview_clear($tree);
     my scalar $nodes = [];
 
     my int $di = 0;
     while ($di < scalar(@dirs)) {
         my str $dn = $dirs[$di];
         my str $dp = ($dir eq "/") ? ("/" . $dn) : ($dir . "/" . $dn);
-        libui::treeview_add_node($tree, $dp, $dn . "/", 0);
+        StradaGUI::LibUI::treeview_add_node($tree, $dp, $dn . "/", 0);
         push(@$nodes, { "path" => $dp, "is_dir" => 1 });
         $di = $di + 1;
     }
@@ -572,7 +572,7 @@ func refresh_sidebar(scalar $st, str $dir) void {
     while ($fi < scalar(@files)) {
         my str $fn = $files[$fi];
         my str $fp = ($dir eq "/") ? ("/" . $fn) : ($dir . "/" . $fn);
-        libui::treeview_add_node($tree, $fp, $fn, 1);
+        StradaGUI::LibUI::treeview_add_node($tree, $fp, $fn, 1);
         push(@$nodes, { "path" => $fp, "is_dir" => 0 });
         $fi = $fi + 1;
     }
@@ -581,79 +581,79 @@ func refresh_sidebar(scalar $st, str $dir) void {
 
 func open_prefs_window(scalar $st) void {
     if ($st->{"prefs_win"} != 0) {
-        libui::control_show($st->{"prefs_win"});
+        StradaGUI::LibUI::control_show($st->{"prefs_win"});
         return;
     }
-    my int $pw = libui::new_window("Smacs Preferences", 420, 290, 0);
-    libui::window_set_margined($pw, 1);
+    my int $pw = StradaGUI::LibUI::new_window("Smacs Preferences", 420, 290, 0);
+    StradaGUI::LibUI::window_set_margined($pw, 1);
     $st->{"prefs_win"} = $pw;
 
-    my int $vbox = libui::new_vertical_box();
-    libui::box_set_padded($vbox, 1);
+    my int $vbox = StradaGUI::LibUI::new_vertical_box();
+    StradaGUI::LibUI::box_set_padded($vbox, 1);
 
-    my int $form = libui::new_form();
-    libui::form_set_padded($form, 1);
+    my int $form = StradaGUI::LibUI::new_form();
+    StradaGUI::LibUI::form_set_padded($form, 1);
 
     my array @fonts = ("Menlo", "SF Mono", "Monaco", "Courier New", "Andale Mono");
-    my int $cmb_font = libui::new_combobox();
+    my int $cmb_font = StradaGUI::LibUI::new_combobox();
     my int $fi = 0;
     my int $sel_font = 0;
     while ($fi < scalar(@fonts)) {
-        libui::combobox_append($cmb_font, $fonts[$fi]);
+        StradaGUI::LibUI::combobox_append($cmb_font, $fonts[$fi]);
         if ($fonts[$fi] eq $st->{"font_family"}) { $sel_font = $fi; }
         $fi = $fi + 1;
     }
-    libui::combobox_set_selected($cmb_font, $sel_font);
+    StradaGUI::LibUI::combobox_set_selected($cmb_font, $sel_font);
 
-    my int $spn_size = libui::new_spinbox(10, 28);
-    libui::spinbox_set_value($spn_size, $st->{"font_size"});
+    my int $spn_size = StradaGUI::LibUI::new_spinbox(10, 28);
+    StradaGUI::LibUI::spinbox_set_value($spn_size, $st->{"font_size"});
 
-    my int $cmb_theme = libui::new_combobox();
-    libui::combobox_append($cmb_theme, "Dark (Slate)");
-    libui::combobox_append($cmb_theme, "Light (Notepad)");
-    libui::combobox_append($cmb_theme, "Solarized Dark");
-    libui::combobox_append($cmb_theme, "Solarized Light");
-    libui::combobox_append($cmb_theme, "System (Auto)");
-    libui::combobox_set_selected($cmb_theme, $st->{"theme"});
+    my int $cmb_theme = StradaGUI::LibUI::new_combobox();
+    StradaGUI::LibUI::combobox_append($cmb_theme, "Dark (Slate)");
+    StradaGUI::LibUI::combobox_append($cmb_theme, "Light (Notepad)");
+    StradaGUI::LibUI::combobox_append($cmb_theme, "Solarized Dark");
+    StradaGUI::LibUI::combobox_append($cmb_theme, "Solarized Light");
+    StradaGUI::LibUI::combobox_append($cmb_theme, "System (Auto)");
+    StradaGUI::LibUI::combobox_set_selected($cmb_theme, $st->{"theme"});
 
-    my int $cmb_cur = libui::new_combobox();
-    libui::combobox_append($cmb_cur, "Bar (Notepad)");
-    libui::combobox_append($cmb_cur, "Block (Emacs)");
-    libui::combobox_set_selected($cmb_cur, $st->{"cursor_style"});
+    my int $cmb_cur = StradaGUI::LibUI::new_combobox();
+    StradaGUI::LibUI::combobox_append($cmb_cur, "Bar (Notepad)");
+    StradaGUI::LibUI::combobox_append($cmb_cur, "Block (Emacs)");
+    StradaGUI::LibUI::combobox_set_selected($cmb_cur, $st->{"cursor_style"});
 
-    my int $chk_restore = libui::new_checkbox("Restore open tabs on launch");
-    libui::checkbox_set_checked($chk_restore, $st->{"restore_session"});
-    my int $chk_auto = libui::new_checkbox("Periodic session & unsaved backup (30s)");
-    libui::checkbox_set_checked($chk_auto, $st->{"autosave"});
+    my int $chk_restore = StradaGUI::LibUI::new_checkbox("Restore open tabs on launch");
+    StradaGUI::LibUI::checkbox_set_checked($chk_restore, $st->{"restore_session"});
+    my int $chk_auto = StradaGUI::LibUI::new_checkbox("Periodic session & unsaved backup (30s)");
+    StradaGUI::LibUI::checkbox_set_checked($chk_auto, $st->{"autosave"});
 
-    libui::form_append($form, "Font Family:", $cmb_font, 0);
-    libui::form_append($form, "Font Size:", $spn_size, 0);
-    libui::form_append($form, "Theme:", $cmb_theme, 0);
-    libui::form_append($form, "Cursor Style:", $cmb_cur, 0);
-    libui::form_append($form, "Startup:", $chk_restore, 0);
-    libui::form_append($form, "Recovery:", $chk_auto, 0);
+    StradaGUI::LibUI::form_append($form, "Font Family:", $cmb_font, 0);
+    StradaGUI::LibUI::form_append($form, "Font Size:", $spn_size, 0);
+    StradaGUI::LibUI::form_append($form, "Theme:", $cmb_theme, 0);
+    StradaGUI::LibUI::form_append($form, "Cursor Style:", $cmb_cur, 0);
+    StradaGUI::LibUI::form_append($form, "Startup:", $chk_restore, 0);
+    StradaGUI::LibUI::form_append($form, "Recovery:", $chk_auto, 0);
 
-    my int $btn_row = libui::new_horizontal_box();
-    libui::box_set_padded($btn_row, 1);
-    my int $btn_apply = libui::new_button("Save & Apply");
-    my int $btn_close = libui::new_button("Close");
+    my int $btn_row = StradaGUI::LibUI::new_horizontal_box();
+    StradaGUI::LibUI::box_set_padded($btn_row, 1);
+    my int $btn_apply = StradaGUI::LibUI::new_button("Save & Apply");
+    my int $btn_close = StradaGUI::LibUI::new_button("Close");
 
-    libui::button_on_clicked($btn_apply, func (int $b) void {
-        my int $fidx = libui::combobox_selected($cmb_font);
+    StradaGUI::LibUI::button_on_clicked($btn_apply, func (int $b) void {
+        my int $fidx = StradaGUI::LibUI::combobox_selected($cmb_font);
         if ($fidx >= 0 && $fidx < scalar(@fonts)) {
             $st->{"font_family"} = $fonts[$fidx];
         }
-        $st->{"font_size"} = libui::spinbox_value($spn_size);
-        $st->{"theme"} = libui::combobox_selected($cmb_theme);
-        $st->{"cursor_style"} = libui::combobox_selected($cmb_cur);
-        $st->{"restore_session"} = libui::checkbox_checked($chk_restore);
-        $st->{"autosave"} = libui::checkbox_checked($chk_auto);
+        $st->{"font_size"} = StradaGUI::LibUI::spinbox_value($spn_size);
+        $st->{"theme"} = StradaGUI::LibUI::combobox_selected($cmb_theme);
+        $st->{"cursor_style"} = StradaGUI::LibUI::combobox_selected($cmb_cur);
+        $st->{"restore_session"} = StradaGUI::LibUI::checkbox_checked($chk_restore);
+        $st->{"autosave"} = StradaGUI::LibUI::checkbox_checked($chk_auto);
         sync_theme_checkmarks($st->{"theme"});
         apply_font_metrics($st);
         save_prefs($st);
-        libui::area_queue_redraw_all($st->{"area"});
+        StradaGUI::LibUI::area_queue_redraw_all($st->{"area"});
         if ($st->{"tab_area"} != 0) {
-            libui::area_queue_redraw_all($st->{"tab_area"});
+            StradaGUI::LibUI::area_queue_redraw_all($st->{"tab_area"});
         }
         if ($st->{"md_visible"} == 1) {
             $st->{"md_dirty_ticks"} = 1;
@@ -661,22 +661,22 @@ func open_prefs_window(scalar $st) void {
         refresh_comp_popup($st);
     });
 
-    libui::button_on_clicked($btn_close, func (int $b) void {
+    StradaGUI::LibUI::button_on_clicked($btn_close, func (int $b) void {
         $st->{"prefs_win"} = 0;
-        libui::control_destroy($pw);
+        StradaGUI::LibUI::control_destroy($pw);
     });
 
-    libui::window_on_closing($pw, func (int $w) int {
+    StradaGUI::LibUI::window_on_closing($pw, func (int $w) int {
         $st->{"prefs_win"} = 0;
         return 1;
     });
 
-    libui::box_append($btn_row, $btn_apply, 1);
-    libui::box_append($btn_row, $btn_close, 1);
-    libui::box_append($vbox, $form, 1);
-    libui::box_append($vbox, $btn_row, 0);
-    libui::window_set_child($pw, $vbox);
-    libui::control_show($pw);
+    StradaGUI::LibUI::box_append($btn_row, $btn_apply, 1);
+    StradaGUI::LibUI::box_append($btn_row, $btn_close, 1);
+    StradaGUI::LibUI::box_append($vbox, $form, 1);
+    StradaGUI::LibUI::box_append($vbox, $btn_row, 0);
+    StradaGUI::LibUI::window_set_child($pw, $vbox);
+    StradaGUI::LibUI::control_show($pw);
 }
 
 func request_quit(scalar $st) void {
@@ -700,7 +700,7 @@ func point_to_grid(scalar $st, num $x, num $y) scalar {
 }
 
 func main() int {
-    libui::init_or_die();
+    StradaGUI::LibUI::init_or_die();
 
     my str $exe_dir = bridge_exe_dir();
     my str $core_exe = $exe_dir . "/smacs-core";
@@ -824,121 +824,121 @@ func main() int {
     # -----------------------------------------------------------------------
     # Build Native macOS Menu Bar (must happen before new_window(..., 1))
     # -----------------------------------------------------------------------
-    my int $m_file = libui::new_menu("File");
-    my int $mi_about = libui::menu_append_about_item($m_file);
-    my int $mi_prefs = libui::menu_append_preferences_item($m_file);
-    my int $mi_quit  = libui::menu_append_quit_item($m_file);
+    my int $m_file = StradaGUI::LibUI::new_menu("File");
+    my int $mi_about = StradaGUI::LibUI::menu_append_about_item($m_file);
+    my int $mi_prefs = StradaGUI::LibUI::menu_append_preferences_item($m_file);
+    my int $mi_quit  = StradaGUI::LibUI::menu_append_quit_item($m_file);
 
-    my int $mi_new        = libui::menu_append_item($m_file, "New Note");
-    my int $mi_new_win    = libui::menu_append_item($m_file, "New Window");
-    my int $mi_open       = libui::menu_append_item($m_file, "Open...");
-    my int $mi_open_dir   = libui::menu_append_item($m_file, "Open Directory (Dired)...");
-    my int $mi_open_large = libui::menu_append_item($m_file, "Open Large File...");
-    libui::menu_append_separator($m_file);
-    my int $mi_save       = libui::menu_append_item($m_file, "Save");
-    my int $mi_save_as    = libui::menu_append_item($m_file, "Save As...");
-    my int $mi_revert     = libui::menu_append_item($m_file, "Revert Buffer");
-    libui::menu_append_separator($m_file);
-    my int $mi_print      = libui::menu_append_item($m_file, "Print...");
-    libui::menu_append_separator($m_file);
-    my int $mi_close_buf  = libui::menu_append_item($m_file, "Close Buffer");
+    my int $mi_new        = StradaGUI::LibUI::menu_append_item($m_file, "New Note");
+    my int $mi_new_win    = StradaGUI::LibUI::menu_append_item($m_file, "New Window");
+    my int $mi_open       = StradaGUI::LibUI::menu_append_item($m_file, "Open...");
+    my int $mi_open_dir   = StradaGUI::LibUI::menu_append_item($m_file, "Open Directory (Dired)...");
+    my int $mi_open_large = StradaGUI::LibUI::menu_append_item($m_file, "Open Large File...");
+    StradaGUI::LibUI::menu_append_separator($m_file);
+    my int $mi_save       = StradaGUI::LibUI::menu_append_item($m_file, "Save");
+    my int $mi_save_as    = StradaGUI::LibUI::menu_append_item($m_file, "Save As...");
+    my int $mi_revert     = StradaGUI::LibUI::menu_append_item($m_file, "Revert Buffer");
+    StradaGUI::LibUI::menu_append_separator($m_file);
+    my int $mi_print      = StradaGUI::LibUI::menu_append_item($m_file, "Print...");
+    StradaGUI::LibUI::menu_append_separator($m_file);
+    my int $mi_close_buf  = StradaGUI::LibUI::menu_append_item($m_file, "Close Buffer");
 
-    my int $m_edit = libui::new_menu("Edit");
-    my int $mi_undo       = libui::menu_append_item($m_edit, "Undo");
-    my int $mi_redo       = libui::menu_append_item($m_edit, "Redo");
-    libui::menu_append_separator($m_edit);
-    my int $mi_cut        = libui::menu_append_item($m_edit, "Cut");
-    my int $mi_copy       = libui::menu_append_item($m_edit, "Copy");
-    my int $mi_paste      = libui::menu_append_item($m_edit, "Paste");
-    my int $mi_sel_all    = libui::menu_append_item($m_edit, "Select All");
-    libui::menu_append_separator($m_edit);
-    my int $mi_kill_line  = libui::menu_append_item($m_edit, "Kill Line");
-    my int $mi_cmt        = libui::menu_append_item($m_edit, "Comment Region");
-    my int $mi_uncmt      = libui::menu_append_item($m_edit, "Uncomment Region");
-    my int $mi_fill       = libui::menu_append_item($m_edit, "Fill Paragraph");
+    my int $m_edit = StradaGUI::LibUI::new_menu("Edit");
+    my int $mi_undo       = StradaGUI::LibUI::menu_append_item($m_edit, "Undo");
+    my int $mi_redo       = StradaGUI::LibUI::menu_append_item($m_edit, "Redo");
+    StradaGUI::LibUI::menu_append_separator($m_edit);
+    my int $mi_cut        = StradaGUI::LibUI::menu_append_item($m_edit, "Cut");
+    my int $mi_copy       = StradaGUI::LibUI::menu_append_item($m_edit, "Copy");
+    my int $mi_paste      = StradaGUI::LibUI::menu_append_item($m_edit, "Paste");
+    my int $mi_sel_all    = StradaGUI::LibUI::menu_append_item($m_edit, "Select All");
+    StradaGUI::LibUI::menu_append_separator($m_edit);
+    my int $mi_kill_line  = StradaGUI::LibUI::menu_append_item($m_edit, "Kill Line");
+    my int $mi_cmt        = StradaGUI::LibUI::menu_append_item($m_edit, "Comment Region");
+    my int $mi_uncmt      = StradaGUI::LibUI::menu_append_item($m_edit, "Uncomment Region");
+    my int $mi_fill       = StradaGUI::LibUI::menu_append_item($m_edit, "Fill Paragraph");
 
-    my int $m_search = libui::new_menu("Search");
-    my int $mi_find       = libui::menu_append_item($m_search, "Find...");
-    my int $mi_find_repl  = libui::menu_append_item($m_search, "Find & Replace...");
-    my int $mi_find_files = libui::menu_append_item($m_search, "Find in Files...");
-    my int $mi_isearch    = libui::menu_append_item($m_search, "Incremental Search (C-s)");
-    my int $mi_goto_line  = libui::menu_append_item($m_search, "Go to Line...");
+    my int $m_search = StradaGUI::LibUI::new_menu("Search");
+    my int $mi_find       = StradaGUI::LibUI::menu_append_item($m_search, "Find...");
+    my int $mi_find_repl  = StradaGUI::LibUI::menu_append_item($m_search, "Find & Replace...");
+    my int $mi_find_files = StradaGUI::LibUI::menu_append_item($m_search, "Find in Files...");
+    my int $mi_isearch    = StradaGUI::LibUI::menu_append_item($m_search, "Incremental Search (C-s)");
+    my int $mi_goto_line  = StradaGUI::LibUI::menu_append_item($m_search, "Go to Line...");
 
-    my int $m_view = libui::new_menu("View");
-    my int $mi_split_h    = libui::menu_append_item($m_view, "Split Horizontally");
-    my int $mi_split_v    = libui::menu_append_item($m_view, "Split Vertically");
-    my int $mi_one_win    = libui::menu_append_item($m_view, "Single Window");
-    my int $mi_other_win  = libui::menu_append_item($m_view, "Switch Window");
-    libui::menu_append_separator($m_view);
-    my int $mi_linum      = libui::menu_append_check_item($m_view, "Line Numbers");
-    my int $mi_wrap       = libui::menu_append_check_item($m_view, "Word Wrap");
-    my int $mi_which_fn   = libui::menu_append_check_item($m_view, "Which Function");
-    my int $mi_hex        = libui::menu_append_check_item($m_view, "Hex Mode");
-    libui::menu_append_separator($m_view);
-    my int $mi_tabs       = libui::menu_append_check_item($m_view, "Tab Bar");
-    my int $mi_sidebar    = libui::menu_append_check_item($m_view, "File Tree Sidebar");
-    my int $mi_md_prev    = libui::menu_append_check_item($m_view, "Markdown Preview");
-    libui::menu_append_separator($m_view);
-    my int $mi_th_dark    = libui::menu_append_check_item($m_view, "Theme: Dark (Slate)");
-    my int $mi_th_light   = libui::menu_append_check_item($m_view, "Theme: Light (Notepad)");
-    my int $mi_th_sdark   = libui::menu_append_check_item($m_view, "Theme: Solarized Dark");
-    my int $mi_th_slight  = libui::menu_append_check_item($m_view, "Theme: Solarized Light");
-    my int $mi_th_auto    = libui::menu_append_check_item($m_view, "Theme: System (Auto)");
-    libui::menu_append_separator($m_view);
-    my int $mi_zoom_in    = libui::menu_append_item($m_view, "Zoom In");
-    my int $mi_zoom_out   = libui::menu_append_item($m_view, "Zoom Out");
-    my int $mi_zoom_rst   = libui::menu_append_item($m_view, "Reset Zoom");
-    my int $mi_fullscr    = libui::menu_append_item($m_view, "Toggle Fullscreen");
+    my int $m_view = StradaGUI::LibUI::new_menu("View");
+    my int $mi_split_h    = StradaGUI::LibUI::menu_append_item($m_view, "Split Horizontally");
+    my int $mi_split_v    = StradaGUI::LibUI::menu_append_item($m_view, "Split Vertically");
+    my int $mi_one_win    = StradaGUI::LibUI::menu_append_item($m_view, "Single Window");
+    my int $mi_other_win  = StradaGUI::LibUI::menu_append_item($m_view, "Switch Window");
+    StradaGUI::LibUI::menu_append_separator($m_view);
+    my int $mi_linum      = StradaGUI::LibUI::menu_append_check_item($m_view, "Line Numbers");
+    my int $mi_wrap       = StradaGUI::LibUI::menu_append_check_item($m_view, "Word Wrap");
+    my int $mi_which_fn   = StradaGUI::LibUI::menu_append_check_item($m_view, "Which Function");
+    my int $mi_hex        = StradaGUI::LibUI::menu_append_check_item($m_view, "Hex Mode");
+    StradaGUI::LibUI::menu_append_separator($m_view);
+    my int $mi_tabs       = StradaGUI::LibUI::menu_append_check_item($m_view, "Tab Bar");
+    my int $mi_sidebar    = StradaGUI::LibUI::menu_append_check_item($m_view, "File Tree Sidebar");
+    my int $mi_md_prev    = StradaGUI::LibUI::menu_append_check_item($m_view, "Markdown Preview");
+    StradaGUI::LibUI::menu_append_separator($m_view);
+    my int $mi_th_dark    = StradaGUI::LibUI::menu_append_check_item($m_view, "Theme: Dark (Slate)");
+    my int $mi_th_light   = StradaGUI::LibUI::menu_append_check_item($m_view, "Theme: Light (Notepad)");
+    my int $mi_th_sdark   = StradaGUI::LibUI::menu_append_check_item($m_view, "Theme: Solarized Dark");
+    my int $mi_th_slight  = StradaGUI::LibUI::menu_append_check_item($m_view, "Theme: Solarized Light");
+    my int $mi_th_auto    = StradaGUI::LibUI::menu_append_check_item($m_view, "Theme: System (Auto)");
+    StradaGUI::LibUI::menu_append_separator($m_view);
+    my int $mi_zoom_in    = StradaGUI::LibUI::menu_append_item($m_view, "Zoom In");
+    my int $mi_zoom_out   = StradaGUI::LibUI::menu_append_item($m_view, "Zoom Out");
+    my int $mi_zoom_rst   = StradaGUI::LibUI::menu_append_item($m_view, "Reset Zoom");
+    my int $mi_fullscr    = StradaGUI::LibUI::menu_append_item($m_view, "Toggle Fullscreen");
 
-    my int $m_buf = libui::new_menu("Buffers");
-    my int $mi_buf_list   = libui::menu_append_item($m_buf, "Buffer List (*Buffers*)");
-    my int $mi_buf_next   = libui::menu_append_item($m_buf, "Next Buffer");
-    my int $mi_buf_prev   = libui::menu_append_item($m_buf, "Previous Buffer");
-    libui::menu_append_separator($m_buf);
-    my int $mi_dired      = libui::menu_append_item($m_buf, "File Browser (Dired)");
-    my int $mi_term       = libui::menu_append_item($m_buf, "New Terminal");
+    my int $m_buf = StradaGUI::LibUI::new_menu("Buffers");
+    my int $mi_buf_list   = StradaGUI::LibUI::menu_append_item($m_buf, "Buffer List (*Buffers*)");
+    my int $mi_buf_next   = StradaGUI::LibUI::menu_append_item($m_buf, "Next Buffer");
+    my int $mi_buf_prev   = StradaGUI::LibUI::menu_append_item($m_buf, "Previous Buffer");
+    StradaGUI::LibUI::menu_append_separator($m_buf);
+    my int $mi_dired      = StradaGUI::LibUI::menu_append_item($m_buf, "File Browser (Dired)");
+    my int $mi_term       = StradaGUI::LibUI::menu_append_item($m_buf, "New Terminal");
 
-    my int $m_tools = libui::new_menu("Tools");
-    my int $mi_comp_mode  = libui::menu_append_check_item($m_tools, "Code Completion");
-    my int $mi_comp_auto  = libui::menu_append_check_item($m_tools, "Auto-Completion Popup");
-    my int $mi_comp_tab   = libui::menu_append_check_item($m_tools, "Smart TAB Completion");
-    my int $mi_comp_trig  = libui::menu_append_item($m_tools, "Trigger Autocomplete");
-    my int $mi_comp_rel   = libui::menu_append_item($m_tools, "Reload Completions");
-    libui::menu_append_separator($m_tools);
-    my int $mi_git_st     = libui::menu_append_item($m_tools, "Git Status");
-    my int $mi_git_diff   = libui::menu_append_item($m_tools, "Git Diff");
-    libui::menu_append_separator($m_tools);
-    my int $mi_mx         = libui::menu_append_item($m_tools, "Run Command (M-x)...");
-    my int $mi_wc         = libui::menu_append_item($m_tools, "Word & Line Count");
-    libui::menu_append_separator($m_tools);
-    my int $mi_md_text    = libui::menu_append_item($m_tools, "Mode: Text (Notepad)");
-    my int $mi_md_strada  = libui::menu_append_item($m_tools, "Mode: Strada");
-    my int $mi_md_c       = libui::menu_append_item($m_tools, "Mode: C");
-    my int $mi_md_py      = libui::menu_append_item($m_tools, "Mode: Python");
-    my int $mi_md_js      = libui::menu_append_item($m_tools, "Mode: JavaScript");
-    my int $mi_md_md      = libui::menu_append_item($m_tools, "Mode: Markdown");
-    my int $mi_md_sh      = libui::menu_append_item($m_tools, "Mode: Shell");
+    my int $m_tools = StradaGUI::LibUI::new_menu("Tools");
+    my int $mi_comp_mode  = StradaGUI::LibUI::menu_append_check_item($m_tools, "Code Completion");
+    my int $mi_comp_auto  = StradaGUI::LibUI::menu_append_check_item($m_tools, "Auto-Completion Popup");
+    my int $mi_comp_tab   = StradaGUI::LibUI::menu_append_check_item($m_tools, "Smart TAB Completion");
+    my int $mi_comp_trig  = StradaGUI::LibUI::menu_append_item($m_tools, "Trigger Autocomplete");
+    my int $mi_comp_rel   = StradaGUI::LibUI::menu_append_item($m_tools, "Reload Completions");
+    StradaGUI::LibUI::menu_append_separator($m_tools);
+    my int $mi_git_st     = StradaGUI::LibUI::menu_append_item($m_tools, "Git Status");
+    my int $mi_git_diff   = StradaGUI::LibUI::menu_append_item($m_tools, "Git Diff");
+    StradaGUI::LibUI::menu_append_separator($m_tools);
+    my int $mi_mx         = StradaGUI::LibUI::menu_append_item($m_tools, "Run Command (M-x)...");
+    my int $mi_wc         = StradaGUI::LibUI::menu_append_item($m_tools, "Word & Line Count");
+    StradaGUI::LibUI::menu_append_separator($m_tools);
+    my int $mi_md_text    = StradaGUI::LibUI::menu_append_item($m_tools, "Mode: Text (Notepad)");
+    my int $mi_md_strada  = StradaGUI::LibUI::menu_append_item($m_tools, "Mode: Strada");
+    my int $mi_md_c       = StradaGUI::LibUI::menu_append_item($m_tools, "Mode: C");
+    my int $mi_md_py      = StradaGUI::LibUI::menu_append_item($m_tools, "Mode: Python");
+    my int $mi_md_js      = StradaGUI::LibUI::menu_append_item($m_tools, "Mode: JavaScript");
+    my int $mi_md_md      = StradaGUI::LibUI::menu_append_item($m_tools, "Mode: Markdown");
+    my int $mi_md_sh      = StradaGUI::LibUI::menu_append_item($m_tools, "Mode: Shell");
 
-    my int $m_help = libui::new_menu("Help");
-    my int $mi_h_keys     = libui::menu_append_item($m_help, "Key Bindings");
-    my int $mi_h_desc     = libui::menu_append_item($m_help, "Describe Key");
-    my int $mi_h_about    = libui::menu_append_item($m_help, "About Smacs");
+    my int $m_help = StradaGUI::LibUI::new_menu("Help");
+    my int $mi_h_keys     = StradaGUI::LibUI::menu_append_item($m_help, "Key Bindings");
+    my int $mi_h_desc     = StradaGUI::LibUI::menu_append_item($m_help, "Describe Key");
+    my int $mi_h_about    = StradaGUI::LibUI::menu_append_item($m_help, "About Smacs");
 
     # -----------------------------------------------------------------------
     # Create Window & Multi-Pane UI (Tabs, Find Bar, Sidebar, Canvas, Markdown)
     # -----------------------------------------------------------------------
-    my int $win = libui::new_window("Smacs", $state{"win_w"}, $state{"win_h"}, 1);
+    my int $win = StradaGUI::LibUI::new_window("Smacs", $state{"win_w"}, $state{"win_h"}, 1);
     $state{"win"} = $win;
-    libui::window_set_margined($win, 0);
-    libui::window_center($win);
+    StradaGUI::LibUI::window_set_margined($win, 0);
+    StradaGUI::LibUI::window_center($win);
 
     my scalar $st_ref = \%state;
 
-    my int $root_vbox = libui::new_vertical_box();
-    libui::box_set_padded($root_vbox, 0);
+    my int $root_vbox = StradaGUI::LibUI::new_vertical_box();
+    StradaGUI::LibUI::box_set_padded($root_vbox, 0);
 
     # 1. Clickable Buffer Tab Bar (30px fixed height)
-    my int $tab_area = libui::new_area({
+    my int $tab_area = StradaGUI::LibUI::new_area({
         "draw" => func (int $a, scalar $p) void {
             bridge_draw_tabs($p->{"context"}, $p->{"area_width"}, $p->{"area_height"},
                              $st_ref->{"tabs_spec"}, $st_ref->{"tabs_active"}, $st_ref->{"theme"});
@@ -963,29 +963,29 @@ func main() int {
     bridge_set_fixed_height($tab_area, 30.0);
 
     # 2. Collapsible Inline Find & Replace Bar (hidden at startup)
-    my int $find_bar = libui::new_horizontal_box();
-    libui::box_set_padded($find_bar, 1);
-    my int $lbl_find = libui::new_label("Find:");
-    my int $ent_find = libui::new_entry();
-    my int $btn_prev = libui::new_button("Prev");
-    my int $btn_next = libui::new_button("Next");
-    my int $ent_repl = libui::new_entry();
-    my int $btn_repl = libui::new_button("Replace");
-    my int $btn_repl_all = libui::new_button("All");
-    my int $chk_case = libui::new_checkbox("Aa");
-    my int $chk_regex = libui::new_checkbox(".*");
-    my int $btn_find_close = libui::new_button("×");
+    my int $find_bar = StradaGUI::LibUI::new_horizontal_box();
+    StradaGUI::LibUI::box_set_padded($find_bar, 1);
+    my int $lbl_find = StradaGUI::LibUI::new_label("Find:");
+    my int $ent_find = StradaGUI::LibUI::new_entry();
+    my int $btn_prev = StradaGUI::LibUI::new_button("Prev");
+    my int $btn_next = StradaGUI::LibUI::new_button("Next");
+    my int $ent_repl = StradaGUI::LibUI::new_entry();
+    my int $btn_repl = StradaGUI::LibUI::new_button("Replace");
+    my int $btn_repl_all = StradaGUI::LibUI::new_button("All");
+    my int $chk_case = StradaGUI::LibUI::new_checkbox("Aa");
+    my int $chk_regex = StradaGUI::LibUI::new_checkbox(".*");
+    my int $btn_find_close = StradaGUI::LibUI::new_button("×");
 
-    libui::box_append($find_bar, $lbl_find, 0);
-    libui::box_append($find_bar, $ent_find, 1);
-    libui::box_append($find_bar, $btn_prev, 0);
-    libui::box_append($find_bar, $btn_next, 0);
-    libui::box_append($find_bar, $ent_repl, 1);
-    libui::box_append($find_bar, $btn_repl, 0);
-    libui::box_append($find_bar, $btn_repl_all, 0);
-    libui::box_append($find_bar, $chk_case, 0);
-    libui::box_append($find_bar, $chk_regex, 0);
-    libui::box_append($find_bar, $btn_find_close, 0);
+    StradaGUI::LibUI::box_append($find_bar, $lbl_find, 0);
+    StradaGUI::LibUI::box_append($find_bar, $ent_find, 1);
+    StradaGUI::LibUI::box_append($find_bar, $btn_prev, 0);
+    StradaGUI::LibUI::box_append($find_bar, $btn_next, 0);
+    StradaGUI::LibUI::box_append($find_bar, $ent_repl, 1);
+    StradaGUI::LibUI::box_append($find_bar, $btn_repl, 0);
+    StradaGUI::LibUI::box_append($find_bar, $btn_repl_all, 0);
+    StradaGUI::LibUI::box_append($find_bar, $chk_case, 0);
+    StradaGUI::LibUI::box_append($find_bar, $chk_regex, 0);
+    StradaGUI::LibUI::box_append($find_bar, $btn_find_close, 0);
 
     $state{"find_bar"} = $find_bar;
     $state{"ent_find"} = $ent_find;
@@ -995,79 +995,79 @@ func main() int {
     $state{"chk_case"} = $chk_case;
     $state{"chk_regex"} = $chk_regex;
 
-    libui::button_on_clicked($btn_next, func (int $b) void {
-        my str $q = libui::entry_text($ent_find);
+    StradaGUI::LibUI::button_on_clicked($btn_next, func (int $b) void {
+        my str $q = StradaGUI::LibUI::entry_text($ent_find);
         if (length($q) > 0) {
             send_guicmd($st_ref, "find-next:" . find_flags_str($st_ref) . ":" . $q);
         }
     });
-    libui::button_on_clicked($btn_prev, func (int $b) void {
-        my str $q = libui::entry_text($ent_find);
+    StradaGUI::LibUI::button_on_clicked($btn_prev, func (int $b) void {
+        my str $q = StradaGUI::LibUI::entry_text($ent_find);
         if (length($q) > 0) {
             send_guicmd($st_ref, "find-prev:" . find_flags_str($st_ref) . ":" . $q);
         }
     });
-    libui::button_on_clicked($btn_repl, func (int $b) void {
-        my str $q = libui::entry_text($ent_find);
-        my str $r = libui::entry_text($ent_repl);
+    StradaGUI::LibUI::button_on_clicked($btn_repl, func (int $b) void {
+        my str $q = StradaGUI::LibUI::entry_text($ent_find);
+        my str $r = StradaGUI::LibUI::entry_text($ent_repl);
         if (length($q) > 0) {
             send_guicmd($st_ref, "replace-one:" . find_flags_str($st_ref) . ":" . $q . "\t" . $r);
         }
     });
-    libui::button_on_clicked($btn_repl_all, func (int $b) void {
-        my str $q = libui::entry_text($ent_find);
-        my str $r = libui::entry_text($ent_repl);
+    StradaGUI::LibUI::button_on_clicked($btn_repl_all, func (int $b) void {
+        my str $q = StradaGUI::LibUI::entry_text($ent_find);
+        my str $r = StradaGUI::LibUI::entry_text($ent_repl);
         if (length($q) > 0) {
             send_guicmd($st_ref, "replace-all:" . find_flags_str($st_ref) . ":" . $q . "\t" . $r);
         }
     });
-    libui::button_on_clicked($btn_find_close, func (int $b) void {
+    StradaGUI::LibUI::button_on_clicked($btn_find_close, func (int $b) void {
         close_find_bar($st_ref);
     });
 
     # 3. Main Horizontal Workspace: [File Tree Sidebar | Editor Canvas | Markdown Preview]
-    my int $main_hbox = libui::new_horizontal_box();
-    libui::box_set_padded($main_hbox, 0);
+    my int $main_hbox = StradaGUI::LibUI::new_horizontal_box();
+    StradaGUI::LibUI::box_set_padded($main_hbox, 0);
 
     # 3a. Project File Tree Sidebar (240px fixed width, hidden at startup)
-    my int $sidebar_box = libui::new_vertical_box();
-    libui::box_set_padded($sidebar_box, 0);
-    my int $sb_hdr = libui::new_horizontal_box();
-    libui::box_set_padded($sb_hdr, 1);
-    my int $lbl_sb_dir = libui::new_label("Files");
-    my int $btn_sb_up = libui::new_button("Up");
-    my int $btn_sb_open = libui::new_button("Open...");
-    my int $btn_sb_ref = libui::new_button("↻");
-    libui::box_append($sb_hdr, $lbl_sb_dir, 1);
-    libui::box_append($sb_hdr, $btn_sb_up, 0);
-    libui::box_append($sb_hdr, $btn_sb_open, 0);
-    libui::box_append($sb_hdr, $btn_sb_ref, 0);
-    my int $tree = libui::new_treeview("Project Files");
-    libui::box_append($sidebar_box, $sb_hdr, 0);
-    libui::box_append($sidebar_box, $tree, 1);
+    my int $sidebar_box = StradaGUI::LibUI::new_vertical_box();
+    StradaGUI::LibUI::box_set_padded($sidebar_box, 0);
+    my int $sb_hdr = StradaGUI::LibUI::new_horizontal_box();
+    StradaGUI::LibUI::box_set_padded($sb_hdr, 1);
+    my int $lbl_sb_dir = StradaGUI::LibUI::new_label("Files");
+    my int $btn_sb_up = StradaGUI::LibUI::new_button("Up");
+    my int $btn_sb_open = StradaGUI::LibUI::new_button("Open...");
+    my int $btn_sb_ref = StradaGUI::LibUI::new_button("↻");
+    StradaGUI::LibUI::box_append($sb_hdr, $lbl_sb_dir, 1);
+    StradaGUI::LibUI::box_append($sb_hdr, $btn_sb_up, 0);
+    StradaGUI::LibUI::box_append($sb_hdr, $btn_sb_open, 0);
+    StradaGUI::LibUI::box_append($sb_hdr, $btn_sb_ref, 0);
+    my int $tree = StradaGUI::LibUI::new_treeview("Project Files");
+    StradaGUI::LibUI::box_append($sidebar_box, $sb_hdr, 0);
+    StradaGUI::LibUI::box_append($sidebar_box, $tree, 1);
     bridge_set_fixed_width($sidebar_box, 240.0);
 
     $state{"sidebar_box"} = $sidebar_box;
     $state{"lbl_sidebar_dir"} = $lbl_sb_dir;
     $state{"tree"} = $tree;
 
-    libui::button_on_clicked($btn_sb_up, func (int $b) void {
+    StradaGUI::LibUI::button_on_clicked($btn_sb_up, func (int $b) void {
         my str $cur = $st_ref->{"sidebar_dir"};
         my str $parent = path_dirname_local($cur);
         if (length($parent) > 0 && is_dir_path($parent) == 1) {
             refresh_sidebar($st_ref, $parent);
         }
     });
-    libui::button_on_clicked($btn_sb_open, func (int $b) void {
-        my scalar $d = libui::open_folder($win);
+    StradaGUI::LibUI::button_on_clicked($btn_sb_open, func (int $b) void {
+        my scalar $d = StradaGUI::LibUI::open_folder($win);
         if (defined($d) && length($d) > 0) {
             refresh_sidebar($st_ref, $d);
         }
     });
-    libui::button_on_clicked($btn_sb_ref, func (int $b) void {
+    StradaGUI::LibUI::button_on_clicked($btn_sb_ref, func (int $b) void {
         refresh_sidebar($st_ref, $st_ref->{"sidebar_dir"});
     });
-    libui::table_on_row_clicked($tree, func (int $tbl, int $row) void {
+    StradaGUI::LibUI::table_on_row_clicked($tree, func (int $tbl, int $row) void {
         my scalar $nodes = $st_ref->{"tree_nodes"};
         if ($row < 0 || $row >= scalar(@$nodes)) { return; }
         my scalar $nd = $nodes->[$row];
@@ -1082,7 +1082,7 @@ func main() int {
     });
 
     # 3b. Editor Canvas + Vertical Scrollbar Strip
-    my int $area = libui::new_area({
+    my int $area = StradaGUI::LibUI::new_area({
         "draw" => func (int $a, scalar $p) void {
             my int $ctx = $p->{"context"};
             my num $aw = $p->{"area_width"};
@@ -1150,7 +1150,7 @@ func main() int {
 
             if ($down == 1) {
                 bridge_focus_area();
-                my int $btn = (($mods & libui::MOD_SHIFT()) != 0) ? 4 : 0;
+                my int $btn = (($mods & StradaGUI::LibUI::MOD_SHIFT()) != 0) ? 4 : 0;
                 send_raw($st_ref, chr(27) . "[<" . $btn . ";" . $col . ";" . $row . "M");
                 if ($cnt == 2) {
                     send_guicmd($st_ref, "select-word");
@@ -1182,17 +1182,17 @@ func main() int {
     $state{"area"} = $area;
 
     # 3c. Live Markdown Preview Pane (420px fixed width, hidden at startup)
-    my int $md_box = libui::new_vertical_box();
-    libui::box_set_padded($md_box, 0);
-    my int $md_hdr = libui::new_horizontal_box();
-    libui::box_set_padded($md_hdr, 1);
-    my int $lbl_md = libui::new_label("Markdown Preview");
-    my int $btn_md_ref = libui::new_button("↻");
-    libui::box_append($md_hdr, $lbl_md, 1);
-    libui::box_append($md_hdr, $btn_md_ref, 0);
-    my int $md_browser = libui::new_browser("", 400);
-    libui::box_append($md_box, $md_hdr, 0);
-    libui::box_append($md_box, $md_browser, 1);
+    my int $md_box = StradaGUI::LibUI::new_vertical_box();
+    StradaGUI::LibUI::box_set_padded($md_box, 0);
+    my int $md_hdr = StradaGUI::LibUI::new_horizontal_box();
+    StradaGUI::LibUI::box_set_padded($md_hdr, 1);
+    my int $lbl_md = StradaGUI::LibUI::new_label("Markdown Preview");
+    my int $btn_md_ref = StradaGUI::LibUI::new_button("↻");
+    StradaGUI::LibUI::box_append($md_hdr, $lbl_md, 1);
+    StradaGUI::LibUI::box_append($md_hdr, $btn_md_ref, 0);
+    my int $md_browser = StradaGUI::LibUI::new_browser("", 400);
+    StradaGUI::LibUI::box_append($md_box, $md_hdr, 0);
+    StradaGUI::LibUI::box_append($md_box, $md_browser, 1);
     bridge_set_fixed_width($md_box, 420.0);
 
     $state{"md_box"} = $md_box;
@@ -1201,31 +1201,31 @@ func main() int {
     my str $md_tmp_path = "/tmp/smacs_md_" . core::getpid() . ".md";
     my str $print_tmp_path = "/tmp/smacs_print_" . core::getpid() . ".txt";
 
-    libui::button_on_clicked($btn_md_ref, func (int $b) void {
+    StradaGUI::LibUI::button_on_clicked($btn_md_ref, func (int $b) void {
         send_guicmd($st_ref, "export-md:" . $md_tmp_path);
     });
 
-    libui::box_append($main_hbox, $sidebar_box, 0);
-    libui::box_append($main_hbox, $area, 1);
-    libui::box_append($main_hbox, $md_box, 0);
+    StradaGUI::LibUI::box_append($main_hbox, $sidebar_box, 0);
+    StradaGUI::LibUI::box_append($main_hbox, $area, 1);
+    StradaGUI::LibUI::box_append($main_hbox, $md_box, 0);
 
-    libui::box_append($root_vbox, $tab_area, 0);
-    libui::box_append($root_vbox, $find_bar, 0);
-    libui::box_append($root_vbox, $main_hbox, 1);
+    StradaGUI::LibUI::box_append($root_vbox, $tab_area, 0);
+    StradaGUI::LibUI::box_append($root_vbox, $find_bar, 0);
+    StradaGUI::LibUI::box_append($root_vbox, $main_hbox, 1);
 
-    libui::window_set_child($win, $root_vbox);
+    StradaGUI::LibUI::window_set_child($win, $root_vbox);
 
     # Hide collapsible panels initially
-    libui::control_hide($find_bar);
-    libui::control_hide($sidebar_box);
-    libui::control_hide($md_box);
+    StradaGUI::LibUI::control_hide($find_bar);
+    StradaGUI::LibUI::control_hide($sidebar_box);
+    StradaGUI::LibUI::control_hide($md_box);
     if ($state{"show_tabs"} == 0) {
-        libui::control_hide($tab_area);
+        StradaGUI::LibUI::control_hide($tab_area);
     }
 
     # Right-click context menu on editor canvas
-    libui::control_on_right_click($area, func (int $ctrl, num $rx, num $ry) void {
-        libui::show_context_menu($ctrl, [
+    StradaGUI::LibUI::control_on_right_click($area, func (int $ctrl, num $rx, num $ry) void {
+        StradaGUI::LibUI::show_context_menu($ctrl, [
             {"label" => "Cut", "action" => "cut"},
             {"label" => "Copy", "action" => "copy"},
             {"label" => "Paste", "action" => "paste"},
@@ -1246,7 +1246,7 @@ func main() int {
             elsif ($act eq "select_all") { send_guicmd($st_ref, "select-all"); }
             elsif ($act eq "find") { open_find_bar($st_ref, 0); }
             elsif ($act eq "goto") {
-                my scalar $g = libui::dialog_prompt($win, "Go to Line", "Line number (or 50%, @offset):", "");
+                my scalar $g = StradaGUI::LibUI::dialog_prompt($win, "Go to Line", "Line number (or 50%, @offset):", "");
                 if (defined($g) && length($g) > 0) { send_guicmd($st_ref, "goto:" . $g); }
             } elsif ($act eq "complete") {
                 send_raw($st_ref, chr(27) . "\t");
@@ -1308,289 +1308,289 @@ func main() int {
     bridge_rebuild_recent_menu(join("\n", @{$state{"recent"}}));
 
     # App & File handlers
-    libui::menu_item_on_clicked($mi_about, func (int $mi, int $w) void {
-        libui::msg_box($win, "Smacs for macOS",
+    StradaGUI::LibUI::menu_item_on_clicked($mi_about, func (int $mi, int $w) void {
+        StradaGUI::LibUI::msg_box($win, "Smacs for macOS",
                        "Smacs v0.2.0 — Native Cocoa Emacs-like editor & Notepad.\nBuilt with Strada + libui-ng.");
     });
-    libui::menu_item_on_clicked($mi_prefs, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_prefs, func (int $mi, int $w) void {
         open_prefs_window($st_ref);
     });
-    libui::menu_item_on_clicked($mi_new, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_new, func (int $mi, int $w) void {
         send_guicmd($st_ref, "new");
     });
-    libui::menu_item_on_clicked($mi_new_win, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_new_win, func (int $mi, int $w) void {
         bridge_launch_new_window();
     });
-    libui::menu_item_on_clicked($mi_open, func (int $mi, int $w) void {
-        my scalar $p = libui::open_file($win);
+    StradaGUI::LibUI::menu_item_on_clicked($mi_open, func (int $mi, int $w) void {
+        my scalar $p = StradaGUI::LibUI::open_file($win);
         if (defined($p) && length($p) > 0) { send_guicmd($st_ref, "open:" . $p); }
     });
-    libui::menu_item_on_clicked($mi_open_dir, func (int $mi, int $w) void {
-        my scalar $p = libui::open_folder($win);
+    StradaGUI::LibUI::menu_item_on_clicked($mi_open_dir, func (int $mi, int $w) void {
+        my scalar $p = StradaGUI::LibUI::open_folder($win);
         if (defined($p) && length($p) > 0) { send_guicmd($st_ref, "open:" . $p); }
     });
-    libui::menu_item_on_clicked($mi_open_large, func (int $mi, int $w) void {
-        my scalar $p = libui::open_file($win);
+    StradaGUI::LibUI::menu_item_on_clicked($mi_open_large, func (int $mi, int $w) void {
+        my scalar $p = StradaGUI::LibUI::open_file($win);
         if (defined($p) && length($p) > 0) { send_guicmd($st_ref, "open-large:" . $p); }
     });
-    libui::menu_item_on_clicked($mi_save, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_save, func (int $mi, int $w) void {
         send_guicmd($st_ref, "save");
     });
-    libui::menu_item_on_clicked($mi_save_as, func (int $mi, int $w) void {
-        my scalar $p = libui::save_file($win);
+    StradaGUI::LibUI::menu_item_on_clicked($mi_save_as, func (int $mi, int $w) void {
+        my scalar $p = StradaGUI::LibUI::save_file($win);
         if (defined($p) && length($p) > 0) { send_guicmd($st_ref, "saveas:" . $p); }
     });
-    libui::menu_item_on_clicked($mi_revert, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_revert, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:revert-buffer");
     });
-    libui::menu_item_on_clicked($mi_print, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_print, func (int $mi, int $w) void {
         send_guicmd($st_ref, "export-print:" . $print_tmp_path);
     });
-    libui::menu_item_on_clicked($mi_close_buf, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_close_buf, func (int $mi, int $w) void {
         send_guicmd($st_ref, "close");
     });
 
     # Edit handlers
-    libui::menu_item_on_clicked($mi_undo, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_undo, func (int $mi, int $w) void {
         send_raw($st_ref, chr(31));
     });
-    libui::menu_item_on_clicked($mi_redo, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_redo, func (int $mi, int $w) void {
         send_raw($st_ref, chr(27) . "/");
     });
-    libui::menu_item_on_clicked($mi_cut, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_cut, func (int $mi, int $w) void {
         send_guicmd($st_ref, "cut");
     });
-    libui::menu_item_on_clicked($mi_copy, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_copy, func (int $mi, int $w) void {
         send_guicmd($st_ref, "copy");
     });
-    libui::menu_item_on_clicked($mi_paste, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_paste, func (int $mi, int $w) void {
         do_paste($st_ref);
     });
-    libui::menu_item_on_clicked($mi_sel_all, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_sel_all, func (int $mi, int $w) void {
         send_guicmd($st_ref, "select-all");
     });
-    libui::menu_item_on_clicked($mi_kill_line, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_kill_line, func (int $mi, int $w) void {
         send_raw($st_ref, chr(11));
     });
-    libui::menu_item_on_clicked($mi_cmt, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_cmt, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:comment-region");
     });
-    libui::menu_item_on_clicked($mi_uncmt, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_uncmt, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:uncomment-region");
     });
-    libui::menu_item_on_clicked($mi_fill, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_fill, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:fill-paragraph");
     });
 
     # Search handlers
-    libui::menu_item_on_clicked($mi_find, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_find, func (int $mi, int $w) void {
         open_find_bar($st_ref, 0);
     });
-    libui::menu_item_on_clicked($mi_find_repl, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_find_repl, func (int $mi, int $w) void {
         open_find_bar($st_ref, 1);
     });
-    libui::menu_item_on_clicked($mi_find_files, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_find_files, func (int $mi, int $w) void {
         my str $sdir = $st_ref->{"cur_dir"};
         if (length($sdir) == 0) { $sdir = core::getcwd(); }
-        my scalar $q = libui::dialog_prompt($win, "Find in Files", "Search directory: " . $sdir, "");
+        my scalar $q = StradaGUI::LibUI::dialog_prompt($win, "Find in Files", "Search directory: " . $sdir, "");
         if (defined($q) && length($q) > 0) {
             send_guicmd($st_ref, "rgrep:" . $sdir . "\t" . $q);
         }
     });
-    libui::menu_item_on_clicked($mi_isearch, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_isearch, func (int $mi, int $w) void {
         send_raw($st_ref, chr(19));
     });
-    libui::menu_item_on_clicked($mi_goto_line, func (int $mi, int $w) void {
-        my scalar $g = libui::dialog_prompt($win, "Go to Line", "Line number (or 50%, @offset):", "");
+    StradaGUI::LibUI::menu_item_on_clicked($mi_goto_line, func (int $mi, int $w) void {
+        my scalar $g = StradaGUI::LibUI::dialog_prompt($win, "Go to Line", "Line number (or 50%, @offset):", "");
         if (defined($g) && length($g) > 0) { send_guicmd($st_ref, "goto:" . $g); }
     });
 
     # View handlers
-    libui::menu_item_on_clicked($mi_split_h, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_split_h, func (int $mi, int $w) void {
         send_raw($st_ref, chr(24) . "2");
     });
-    libui::menu_item_on_clicked($mi_split_v, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_split_v, func (int $mi, int $w) void {
         send_raw($st_ref, chr(24) . "3");
     });
-    libui::menu_item_on_clicked($mi_one_win, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_one_win, func (int $mi, int $w) void {
         send_raw($st_ref, chr(24) . "1");
     });
-    libui::menu_item_on_clicked($mi_other_win, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_other_win, func (int $mi, int $w) void {
         send_raw($st_ref, chr(24) . "o");
     });
-    libui::menu_item_on_clicked($mi_linum, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_linum, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:line-numbers-mode");
     });
-    libui::menu_item_on_clicked($mi_wrap, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_wrap, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:visual-line-mode");
     });
-    libui::menu_item_on_clicked($mi_which_fn, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_which_fn, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:which-function-mode");
     });
-    libui::menu_item_on_clicked($mi_hex, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_hex, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:hex-mode");
     });
-    libui::menu_item_on_clicked($mi_tabs, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_tabs, func (int $mi, int $w) void {
         my int $nv = ($st_ref->{"show_tabs"} == 1) ? 0 : 1;
         $st_ref->{"show_tabs"} = $nv;
-        if ($nv == 1) { libui::control_show($tab_area); }
-        else { libui::control_hide($tab_area); }
+        if ($nv == 1) { StradaGUI::LibUI::control_show($tab_area); }
+        else { StradaGUI::LibUI::control_hide($tab_area); }
         bridge_set_menu_checked("View", "Tab Bar", $nv);
         save_prefs($st_ref);
     });
-    libui::menu_item_on_clicked($mi_sidebar, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_sidebar, func (int $mi, int $w) void {
         my int $nv = ($st_ref->{"sidebar_visible"} == 1) ? 0 : 1;
         $st_ref->{"sidebar_visible"} = $nv;
         if ($nv == 1) {
             my str $sd = $st_ref->{"cur_dir"};
             if (length($sd) == 0) { $sd = core::getcwd(); }
             refresh_sidebar($st_ref, $sd);
-            libui::control_show($sidebar_box);
+            StradaGUI::LibUI::control_show($sidebar_box);
         } else {
-            libui::control_hide($sidebar_box);
+            StradaGUI::LibUI::control_hide($sidebar_box);
         }
         bridge_set_menu_checked("View", "File Tree Sidebar", $nv);
         $st_ref->{"need_redraw"} = 1;
     });
-    libui::menu_item_on_clicked($mi_md_prev, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_md_prev, func (int $mi, int $w) void {
         my int $nv = ($st_ref->{"md_visible"} == 1) ? 0 : 1;
         $st_ref->{"md_visible"} = $nv;
         if ($nv == 1) {
-            libui::control_show($md_box);
+            StradaGUI::LibUI::control_show($md_box);
             send_guicmd($st_ref, "export-md:" . $md_tmp_path);
         } else {
-            libui::control_hide($md_box);
+            StradaGUI::LibUI::control_hide($md_box);
         }
         bridge_set_menu_checked("View", "Markdown Preview", $nv);
         $st_ref->{"need_redraw"} = 1;
     });
 
-    libui::menu_item_on_clicked($mi_th_dark, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_th_dark, func (int $mi, int $w) void {
         $st_ref->{"theme"} = 0; sync_theme_checkmarks(0); save_prefs($st_ref);
-        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        $st_ref->{"need_redraw"} = 1; StradaGUI::LibUI::area_queue_redraw_all($area); StradaGUI::LibUI::area_queue_redraw_all($tab_area);
         if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
         refresh_comp_popup($st_ref);
     });
-    libui::menu_item_on_clicked($mi_th_light, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_th_light, func (int $mi, int $w) void {
         $st_ref->{"theme"} = 1; sync_theme_checkmarks(1); save_prefs($st_ref);
-        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        $st_ref->{"need_redraw"} = 1; StradaGUI::LibUI::area_queue_redraw_all($area); StradaGUI::LibUI::area_queue_redraw_all($tab_area);
         if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
         refresh_comp_popup($st_ref);
     });
-    libui::menu_item_on_clicked($mi_th_sdark, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_th_sdark, func (int $mi, int $w) void {
         $st_ref->{"theme"} = 2; sync_theme_checkmarks(2); save_prefs($st_ref);
-        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        $st_ref->{"need_redraw"} = 1; StradaGUI::LibUI::area_queue_redraw_all($area); StradaGUI::LibUI::area_queue_redraw_all($tab_area);
         if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
         refresh_comp_popup($st_ref);
     });
-    libui::menu_item_on_clicked($mi_th_slight, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_th_slight, func (int $mi, int $w) void {
         $st_ref->{"theme"} = 3; sync_theme_checkmarks(3); save_prefs($st_ref);
-        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        $st_ref->{"need_redraw"} = 1; StradaGUI::LibUI::area_queue_redraw_all($area); StradaGUI::LibUI::area_queue_redraw_all($tab_area);
         if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
         refresh_comp_popup($st_ref);
     });
-    libui::menu_item_on_clicked($mi_th_auto, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_th_auto, func (int $mi, int $w) void {
         $st_ref->{"theme"} = 4; sync_theme_checkmarks(4); save_prefs($st_ref);
-        $st_ref->{"need_redraw"} = 1; libui::area_queue_redraw_all($area); libui::area_queue_redraw_all($tab_area);
+        $st_ref->{"need_redraw"} = 1; StradaGUI::LibUI::area_queue_redraw_all($area); StradaGUI::LibUI::area_queue_redraw_all($tab_area);
         if ($st_ref->{"md_visible"} == 1) { $st_ref->{"md_dirty_ticks"} = 1; }
         refresh_comp_popup($st_ref);
     });
 
-    libui::menu_item_on_clicked($mi_zoom_in, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_zoom_in, func (int $mi, int $w) void {
         if ($st_ref->{"font_size"} < 28) {
             $st_ref->{"font_size"} = $st_ref->{"font_size"} + 1;
             apply_font_metrics($st_ref); save_prefs($st_ref);
-            libui::area_queue_redraw_all($area);
+            StradaGUI::LibUI::area_queue_redraw_all($area);
             refresh_comp_popup($st_ref);
         }
     });
-    libui::menu_item_on_clicked($mi_zoom_out, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_zoom_out, func (int $mi, int $w) void {
         if ($st_ref->{"font_size"} > 10) {
             $st_ref->{"font_size"} = $st_ref->{"font_size"} - 1;
             apply_font_metrics($st_ref); save_prefs($st_ref);
-            libui::area_queue_redraw_all($area);
+            StradaGUI::LibUI::area_queue_redraw_all($area);
             refresh_comp_popup($st_ref);
         }
     });
-    libui::menu_item_on_clicked($mi_zoom_rst, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_zoom_rst, func (int $mi, int $w) void {
         $st_ref->{"font_size"} = 14;
         apply_font_metrics($st_ref); save_prefs($st_ref);
-        libui::area_queue_redraw_all($area);
+        StradaGUI::LibUI::area_queue_redraw_all($area);
         refresh_comp_popup($st_ref);
     });
-    libui::menu_item_on_clicked($mi_fullscr, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_fullscr, func (int $mi, int $w) void {
         $st_ref->{"fullscreen"} = ($st_ref->{"fullscreen"} == 0) ? 1 : 0;
-        libui::window_set_fullscreen($win, $st_ref->{"fullscreen"});
+        StradaGUI::LibUI::window_set_fullscreen($win, $st_ref->{"fullscreen"});
     });
 
     # Buffers handlers
-    libui::menu_item_on_clicked($mi_buf_list, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_buf_list, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:buffer-menu");
     });
-    libui::menu_item_on_clicked($mi_buf_next, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_buf_next, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:next-buffer");
     });
-    libui::menu_item_on_clicked($mi_buf_prev, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_buf_prev, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:previous-buffer");
     });
-    libui::menu_item_on_clicked($mi_dired, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_dired, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:dired");
     });
-    libui::menu_item_on_clicked($mi_term, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_term, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:create-terminal");
     });
 
     # Tools handlers
-    libui::menu_item_on_clicked($mi_comp_mode, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_comp_mode, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:completion-mode");
     });
-    libui::menu_item_on_clicked($mi_comp_auto, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_comp_auto, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:completion-auto-mode");
     });
-    libui::menu_item_on_clicked($mi_comp_tab, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_comp_tab, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:completion-smart-tab-mode");
     });
-    libui::menu_item_on_clicked($mi_comp_trig, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_comp_trig, func (int $mi, int $w) void {
         send_raw($st_ref, chr(27) . "\t");
     });
-    libui::menu_item_on_clicked($mi_comp_rel, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_comp_rel, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:reload-completions");
     });
-    libui::menu_item_on_clicked($mi_git_st, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_git_st, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:git-status");
     });
-    libui::menu_item_on_clicked($mi_git_diff, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_git_diff, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:git-diff");
     });
-    libui::menu_item_on_clicked($mi_mx, func (int $mi, int $w) void {
-        my scalar $c = libui::dialog_prompt($win, "Run Command (M-x)", "Command name:", "");
+    StradaGUI::LibUI::menu_item_on_clicked($mi_mx, func (int $mi, int $w) void {
+        my scalar $c = StradaGUI::LibUI::dialog_prompt($win, "Run Command (M-x)", "Command name:", "");
         if (defined($c) && length($c) > 0) { send_guicmd($st_ref, "mx:" . $c); }
     });
-    libui::menu_item_on_clicked($mi_wc, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_wc, func (int $mi, int $w) void {
         send_guicmd($st_ref, "mx:count-words");
     });
-    libui::menu_item_on_clicked($mi_md_text, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:text-mode"); });
-    libui::menu_item_on_clicked($mi_md_strada, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:strada-mode"); });
-    libui::menu_item_on_clicked($mi_md_c, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:c-mode"); });
-    libui::menu_item_on_clicked($mi_md_py, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:python-mode"); });
-    libui::menu_item_on_clicked($mi_md_js, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:javascript-mode"); });
-    libui::menu_item_on_clicked($mi_md_md, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:markdown-mode"); });
-    libui::menu_item_on_clicked($mi_md_sh, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:shell-mode"); });
+    StradaGUI::LibUI::menu_item_on_clicked($mi_md_text, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:text-mode"); });
+    StradaGUI::LibUI::menu_item_on_clicked($mi_md_strada, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:strada-mode"); });
+    StradaGUI::LibUI::menu_item_on_clicked($mi_md_c, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:c-mode"); });
+    StradaGUI::LibUI::menu_item_on_clicked($mi_md_py, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:python-mode"); });
+    StradaGUI::LibUI::menu_item_on_clicked($mi_md_js, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:javascript-mode"); });
+    StradaGUI::LibUI::menu_item_on_clicked($mi_md_md, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:markdown-mode"); });
+    StradaGUI::LibUI::menu_item_on_clicked($mi_md_sh, func (int $mi, int $w) void { send_guicmd($st_ref, "mx:shell-mode"); });
 
     # Help handlers
-    libui::menu_item_on_clicked($mi_h_keys, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_h_keys, func (int $mi, int $w) void {
         send_raw($st_ref, chr(8) . "b");
     });
-    libui::menu_item_on_clicked($mi_h_desc, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_h_desc, func (int $mi, int $w) void {
         send_raw($st_ref, chr(8) . "k");
     });
-    libui::menu_item_on_clicked($mi_h_about, func (int $mi, int $w) void {
+    StradaGUI::LibUI::menu_item_on_clicked($mi_h_about, func (int $mi, int $w) void {
         send_raw($st_ref, chr(8) . "l");
     });
 
     # Window resize tracking & close/quit guards
-    libui::window_on_content_size_changed($win, func (int $w) void {
-        my scalar $cs = libui::window_content_size($w);
+    StradaGUI::LibUI::window_on_content_size_changed($win, func (int $w) void {
+        my scalar $cs = StradaGUI::LibUI::window_content_size($w);
         if (defined($cs)) {
             my int $nw = $cs->{"width"};
             my int $nh = $cs->{"height"};
@@ -1602,11 +1602,11 @@ func main() int {
         refresh_comp_popup($st_ref);
     });
 
-    libui::window_on_closing($win, func (int $w) int {
+    StradaGUI::LibUI::window_on_closing($win, func (int $w) int {
         request_quit($st_ref);
         return 0;
     });
-    libui::on_should_quit(func () int {
+    StradaGUI::LibUI::on_should_quit(func () int {
         request_quit($st_ref);
         return 0;
     });
@@ -1634,15 +1634,15 @@ func main() int {
 
     my int $vt = Smacs::Term::spawn_exec($state{"rows"}, $state{"cols"}, $core_exe, \@spawn_args, $cwd, \@spawn_env);
     if ($vt == 0) {
-        libui::msg_box_error($win, "Smacs Launch Error", "Could not start editor engine: " . $core_exe);
-        libui::control_destroy($win);
-        libui::uninit();
+        StradaGUI::LibUI::msg_box_error($win, "Smacs Launch Error", "Could not start editor engine: " . $core_exe);
+        StradaGUI::LibUI::control_destroy($win);
+        StradaGUI::LibUI::uninit();
         return 1;
     }
     $state{"vt"} = $vt;
 
     # Show window, set custom dock icon, and install Cocoa hooks
-    libui::control_show($win);
+    StradaGUI::LibUI::control_show($win);
     if (file_exists($icon_path) == 1) {
         bridge_set_app_icon($icon_path);
     }
@@ -1651,7 +1651,7 @@ func main() int {
     # -----------------------------------------------------------------------
     # 60fps UI timer: drain keys/Finder/Drop opens, poll PTY, handle OSCs
     # -----------------------------------------------------------------------
-    libui::timer(16, func () int {
+    StradaGUI::LibUI::timer(16, func () int {
         my int $v = $st_ref->{"vt"};
         if ($v == 0) { return 0; }
 
@@ -1712,7 +1712,7 @@ func main() int {
             if (length($osc) > 2 && substr($osc, 0, 2) eq "0;") {
                 my str $wt = substr($osc, 2);
                 $st_ref->{"win_title"} = $wt;
-                libui::window_set_title($win, $wt);
+                StradaGUI::LibUI::window_set_title($win, $wt);
             } elsif (length($osc) > 5 && substr($osc, 0, 5) eq "52;c;") {
                 my str $b64 = substr($osc, 5);
                 if (length($b64) > 0 && $b64 ne "?") {
@@ -1757,7 +1757,7 @@ func main() int {
                         $st_ref->{"tabs_active"} = core::atoi(substr($rest, 0, $c1));
                         $st_ref->{"tabs_spec"} = substr($rest, $c1 + 1);
                         if ($st_ref->{"show_tabs"} == 1) {
-                            libui::area_queue_redraw_all($tab_area);
+                            StradaGUI::LibUI::area_queue_redraw_all($tab_area);
                         }
                     }
                 } elsif (length($msg) > 5 && substr($msg, 0, 5) eq "file:") {
@@ -1805,7 +1805,7 @@ func main() int {
                     if (file_exists($ep) == 1) {
                         my str $md = core::slurp($ep);
                         my str $html = Smacs::Markdown::to_html($md, resolved_is_dark($st_ref));
-                        libui::browser_set_html($md_browser, $html);
+                        StradaGUI::LibUI::browser_set_html($md_browser, $html);
                     }
                 } elsif (length($msg) > 12 && substr($msg, 0, 12) eq "print-ready:") {
                     my str $pp = substr($msg, 12);
@@ -1814,7 +1814,7 @@ func main() int {
                                           $st_ref->{"font_family"}, 0.0 + $st_ref->{"font_size"});
                     }
                 } elsif ($msg eq "need-save-as") {
-                    my scalar $sp = libui::save_file($win);
+                    my scalar $sp = StradaGUI::LibUI::save_file($win);
                     if (defined($sp) && length($sp) > 0) {
                         send_guicmd($st_ref, "saveas:" . $sp);
                     }
@@ -1824,7 +1824,7 @@ func main() int {
                         my int $dcnt = core::atoi(substr($msg, 6));
                         my int $do_quit = 1;
                         if ($dcnt > 0) {
-                            $do_quit = libui::dialog_confirm(
+                            $do_quit = StradaGUI::LibUI::dialog_confirm(
                                 $win, "Unsaved Changes",
                                 "You have unsaved changes in " . $dcnt . " buffer(s). Quit without saving?"
                             );
@@ -1841,7 +1841,7 @@ func main() int {
                             core::usleep(80000);
                             Smacs::Term::poll_output($v);
                             bridge_remove_hooks();
-                            libui::quit();
+                            StradaGUI::LibUI::quit();
                             return 0;
                         }
                     }
@@ -1880,7 +1880,7 @@ func main() int {
                     $st_ref->{"last_dark"} = $cur_dark;
                     $st_ref->{"need_redraw"} = 1;
                     if ($st_ref->{"show_tabs"} == 1) {
-                        libui::area_queue_redraw_all($tab_area);
+                        StradaGUI::LibUI::area_queue_redraw_all($tab_area);
                     }
                     if ($st_ref->{"md_visible"} == 1) {
                         $st_ref->{"md_dirty_ticks"} = 1;
@@ -1894,7 +1894,7 @@ func main() int {
         if (Smacs::Term::is_alive($v) == 0) {
             save_prefs($st_ref);
             bridge_remove_hooks();
-            libui::quit();
+            StradaGUI::LibUI::quit();
             return 0;
         }
 
@@ -1904,7 +1904,7 @@ func main() int {
             if ($st_ref->{"drawn_once"} == 1 && $st_ref->{"smoke_ticks"} >= 20) {
                 send_guicmd($st_ref, "force-quit");
                 bridge_remove_hooks();
-                libui::quit();
+                StradaGUI::LibUI::quit();
                 return 0;
             }
         }
@@ -1918,12 +1918,12 @@ func main() int {
         }
         if ($changed == 1 || $st_ref->{"need_redraw"} == 1) {
             $st_ref->{"need_redraw"} = 0;
-            libui::area_queue_redraw_all($area);
+            StradaGUI::LibUI::area_queue_redraw_all($area);
         }
         return 1;
     });
 
-    libui::run();
+    StradaGUI::LibUI::run();
 
     if (file_exists($md_tmp_path) == 1) { core::unlink($md_tmp_path); }
     if (file_exists($print_tmp_path) == 1) { core::unlink($print_tmp_path); }
@@ -1934,13 +1934,13 @@ func main() int {
         $state{"vt"} = 0;
     }
     if ($state{"prefs_win"} != 0) {
-        libui::control_destroy($state{"prefs_win"});
+        StradaGUI::LibUI::control_destroy($state{"prefs_win"});
         $state{"prefs_win"} = 0;
     }
     if ($state{"win"} != 0) {
-        libui::control_destroy($state{"win"});
+        StradaGUI::LibUI::control_destroy($state{"win"});
         $state{"win"} = 0;
     }
-    libui::uninit();
+    StradaGUI::LibUI::uninit();
     return 0;
 }

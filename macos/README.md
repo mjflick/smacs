@@ -1,6 +1,6 @@
 # Smacs for macOS (`libui` Cocoa Edition)
 
-A native macOS Cocoa GUI version of `smacs` built with `strada-ui/libui` (`libui-ng`). It embeds the full `smacs` editor engine (`smacs-core --gui`) inside a native macOS `.app` bundle with its own icon, native menu bar, `⌘` shortcuts, Finder & Drag-and-Drop file-open integration, system clipboard sync, and Notepad-friendly defaults.
+A native macOS Cocoa GUI version of `smacs` built with `StradaGUI::LibUI` from `strada-ui` (`libui-ng`). It embeds the full `smacs` editor engine (`smacs-core --gui`) inside a native macOS `.app` bundle with its own icon, native menu bar, `⌘` shortcuts, Finder & Drag-and-Drop file-open integration, system clipboard sync, and Notepad-friendly defaults.
 
 ## Features
 

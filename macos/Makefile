@@ -19,7 +19,7 @@ all: app
 ../smacs: ../smacs.strada ../lib/Smacs/*.strada
 	$(MAKE) -C .. smacs
 
-$(LIBUI_ROOT)/libui.o $(LIBUI_A):
+$(LIBUI_ROOT)/StradaGUI/LibUI.o $(LIBUI_A):
 	$(MAKE) -C $(LIBUI_ROOT) lib
 
 make_icon: make_icon.m
@@ -33,7 +33,7 @@ AppIcon.icns: make_icon
 macos_bridge.o: macos_bridge.m $(LIBUI_DIR)/ui.h
 	$(CLANG) -O2 $(LIBUI_CFLAGS) -c macos_bridge.m -o macos_bridge.o
 
-Smacs: smacs_gui.strada macos_bridge.o ../lib/Smacs/Term.strada ../lib/Smacs/Markdown.strada $(LIBUI_ROOT)/libui.o $(LIBUI_A)
+Smacs: smacs_gui.strada macos_bridge.o ../lib/Smacs/Term.strada ../lib/Smacs/Markdown.strada $(LIBUI_ROOT)/StradaGUI/LibUI.o $(LIBUI_A)
 	$(STRADA) $(LIBUI_CFLAGS) smacs_gui.strada -o Smacs macos_bridge.o $(LIBUI_LDFLAGS)
 
 app: ../smacs Smacs AppIcon.icns Info.plist
