@@ -557,7 +557,7 @@ func stdin_has_pending() int {
     return 0;
 }
 
-# Block until a key is pressed, handling SIGWINCH and exit signals cleanly.
+# Block until a key is pressed, handling SIGWINCH, exit signals, and PTY output cleanly.
 func wait_key() str {
     while (1) {
         if ($EXIT_SIGNAL == 1) {
@@ -571,9 +571,40 @@ func wait_key() str {
         if (poll_all_terminals() == 1) {
             render();
         }
-        my str $k = read_key();
-        if (length($k) > 0) {
-            return $k;
+        if (defined($KEY_QUEUE) && scalar(@$KEY_QUEUE) > 0) {
+            return read_key();
+        }
+        my array @fds = (0);
+        if (defined($BUFFERS)) {
+            my int $bi = 0;
+            while ($bi < buf_count()) {
+                my int $vt = $BUFFERS->[$bi]->{"term_vt"} // 0;
+                if ($vt != 0) {
+                    my int $mfd = Smacs::Term::master_fd($vt);
+                    if ($mfd >= 0) {
+                        push(@fds, $mfd);
+                    }
+                }
+                $bi = $bi + 1;
+            }
+        }
+        my scalar $rdy = core::select_fds(\@fds, 50);
+        my int $stdin_rdy = 0;
+        if (defined($rdy)) {
+            my int $ri = 0;
+            while ($ri < scalar(@$rdy)) {
+                if ($rdy->[$ri] == 0) {
+                    $stdin_rdy = 1;
+                    last;
+                }
+                $ri = $ri + 1;
+            }
+        }
+        if ($stdin_rdy == 1) {
+            my str $k = read_key();
+            if (length($k) > 0) {
+                return $k;
+            }
         }
     }
     return "";
@@ -4202,7 +4233,7 @@ func render() void {
     }
 
     my str $out = "";
-    $out = $out . $E . "[?25l";
+    $out = $out . $E . "[?2026h" . $E . "[?25l";
 
     # Save active window state
     my int $save_buf_idx = $BUF_IDX;
@@ -4401,10 +4432,11 @@ func render() void {
             $out = $out . $E . "[" . $scr_row . ";" . $scr_col . "H";
 
             if ($is_term_live == 1) {
-                my str $trow = Smacs::Term::render_row($w_vt, $r, $win_width);
                 if ($reaches_right == 1) {
+                    my str $trow = Smacs::Term::render_row_trimmed($w_vt, $r, $win_width);
                     $out = $out . $trow . $E . "[K";
                 } else {
+                    my str $trow = Smacs::Term::render_row($w_vt, $r, $win_width);
                     $out = $out . $trow;
                 }
                 $r = $r + 1;
@@ -4642,6 +4674,21 @@ func render() void {
                 my int $byte_end = length($rline);
                 if ($ry == $rsy) { $byte_start = $rsx; }
                 if ($ry == $rey) { $byte_end = $rex; }
+                if ($ry < $rey && $byte_start >= $byte_end) {
+                    if ($active_is_wrapped == 1) {
+                        if (scalar(@$wsegs) > 0) {
+                            my int $erow = $wsegs->[0]->{"scr_y"} + 1;
+                            my int $ecol = 1 + $gutter + $active_left;
+                            $out = $out . $E . "[" . $erow . ";" . $ecol . "H" . $rhl . " " . $rrst;
+                        }
+                    } elsif ($SX == 0) {
+                        my int $erow = $scr_y + 1;
+                        my int $ecol = 1 + $gutter + $active_left;
+                        $out = $out . $E . "[" . $erow . ";" . $ecol . "H" . $rhl . " " . $rrst;
+                    }
+                    $ry = $ry + 1;
+                    next;
+                }
                 my int $bp = 0;
                 my int $rcl = 0;
                 while ($bp < $byte_start && $bp < length($rline)) {
@@ -4649,6 +4696,10 @@ func render() void {
                     if (core::get_byte($rline, $bp) == 9) { $bp = $bp + 1; }
                     else { $bp = u8_next($rline, $bp); }
                 }
+                my int $run_row = -1;
+                my int $run_col = -1;
+                my int $run_next_col = -1;
+                my str $run_text = "";
                 while ($bp < $byte_end && $bp < length($rline)) {
                     my int $w = char_width_at($rline, $bp, $rcl);
                     my int $nx = 0;
@@ -4660,6 +4711,8 @@ func render() void {
                         $nx = u8_next($rline, $bp);
                         $rch = terminal_safe(substr($rline, $bp, $nx - $bp));
                     }
+                    my int $emit_row = -1;
+                    my int $emit_col = -1;
                     if ($active_is_wrapped == 1) {
                         my int $wsi = 0;
                         while ($wsi < scalar(@$wsegs)) {
@@ -4667,9 +4720,8 @@ func render() void {
                             my int $ws0 = $ws->{"start_col"};
                             my int $wsw = $ws->{"width"};
                             if ($rcl >= $ws0 && $rcl + $w <= $ws0 + $wsw) {
-                                my int $rrow = $ws->{"scr_y"} + 1;
-                                my int $rcol = ($rcl - $ws0) + 1 + $gutter + $active_left;
-                                $out = $out . $E . "[" . $rrow . ";" . $rcol . "H" . $rhl . $rch . $rrst;
+                                $emit_row = $ws->{"scr_y"} + 1;
+                                $emit_col = ($rcl - $ws0) + 1 + $gutter + $active_left;
                                 last;
                             }
                             $wsi = $wsi + 1;
@@ -4677,13 +4729,29 @@ func render() void {
                     } else {
                         my int $scr_x = $rcl - $SX;
                         if ($scr_x >= 0 && $scr_x + $w <= $text_cols) {
-                            my int $rrow = $scr_y + 1;
-                            my int $rcol = $scr_x + 1 + $gutter + $active_left;
-                            $out = $out . $E . "[" . $rrow . ";" . $rcol . "H" . $rhl . $rch . $rrst;
+                            $emit_row = $scr_y + 1;
+                            $emit_col = $scr_x + 1 + $gutter + $active_left;
+                        }
+                    }
+                    if ($emit_row >= 0) {
+                        if ($emit_row == $run_row && $emit_col == $run_next_col) {
+                            $run_text = $run_text . $rch;
+                            $run_next_col = $run_next_col + $w;
+                        } else {
+                            if ($run_row >= 0 && length($run_text) > 0) {
+                                $out = $out . $E . "[" . $run_row . ";" . $run_col . "H" . $rhl . $run_text . $rrst;
+                            }
+                            $run_row = $emit_row;
+                            $run_col = $emit_col;
+                            $run_next_col = $emit_col + $w;
+                            $run_text = $rch;
                         }
                     }
                     $rcl = $rcl + $w;
                     $bp = $nx;
+                }
+                if ($run_row >= 0 && length($run_text) > 0) {
+                    $out = $out . $E . "[" . $run_row . ";" . $run_col . "H" . $rhl . $run_text . $rrst;
                 }
             }
             $ry = $ry + 1;
@@ -4909,6 +4977,7 @@ func render() void {
         }
     }
 
+    $out = $out . $E . "[?2026l";
     core::write_fd(1, $out);
 }
 
@@ -10236,8 +10305,15 @@ func term_handle_key(str $key) void {
     my str $raw = term_key_to_bytes($vt, $key);
     if (length($raw) > 0) {
         Smacs::Term::send_bytes($vt, $raw);
-        # Brief 2ms yield so fast echo (local typing / prompt) renders in the very same turn!
-        core::usleep(2000);
+        # Brief poll only when no more input is already queued so fast echo renders
+        # in the same turn without stalling burst typing/pastes.
+        if (stdin_has_pending() == 0) {
+            my int $mfd = Smacs::Term::master_fd($vt);
+            if ($mfd >= 0) {
+                my array @tfds = ($mfd);
+                core::select_fds(\@tfds, 2);
+            }
+        }
         Smacs::Term::poll_output($vt);
     }
 }
@@ -10734,6 +10810,10 @@ func find_in_line(str $line, str $query, int $from_x, int $cs, int $rx, int $bac
 
 func gui_find_step(str $query, int $cs, int $rx, int $backward) int {
     if (length($query) == 0) { return 0; }
+    if ($MODE eq "Term") {
+        my int $vt = $BUFFERS->[$BUF_IDX]->{"term_vt"} // 0;
+        if ($vt != 0) { term_enter_copy_mode(); }
+    }
     my int $n = line_count();
     if ($n <= 0) { return 0; }
     if ($backward == 0) {
@@ -10904,6 +10984,16 @@ func gui_handle_cmd(str $payload) void {
         clamp_cursor();
         return;
     }
+    if (length($payload) > 13 && substr($payload, 0, 13) eq "scroll-delta:") {
+        my array @sd = split(":", substr($payload, 13));
+        if (scalar(@sd) >= 1) {
+            my int $delta = core::atoi($sd[0]);
+            if ($delta != 0) {
+                gui_scroll_delta($delta);
+            }
+        }
+        return;
+    }
     if (length($payload) > 10 && substr($payload, 0, 10) eq "export-md:") {
         my str $epath = substr($payload, 10);
         if (length($epath) > 0) {
@@ -10949,11 +11039,24 @@ func gui_handle_cmd(str $payload) void {
                 my int $bd = $b->{"dirty"} // 0;
                 my int $bcy = $b->{"cy"} // 0;
                 my int $bcx = $b->{"cx"} // 0;
+                my int $bhex = $b->{"hex_mode"} // 0;
+                my int $blarge = $b->{"large_mode"} // 0;
                 my str $bak = "";
-                if ($bd == 1 || (length($bf) == 0 && scalar(@{$b->{"lines"}}) > 1) ||
-                    (length($bf) == 0 && length($b->{"lines"}->[0]) > 0)) {
-                    $bak = $sdir . "/buf_" . $bi . ".txt";
-                    core::spew($bak, join("\n", @{$b->{"lines"}}) . "\n");
+                if ($bhex == 1) {
+                    my str $hdata = $b->{"hex_data"} // "";
+                    if ($bd == 1 || (length($bf) == 0 && core::byte_length($hdata) > 0)) {
+                        $bak = $sdir . "/buf_" . $bi . ".txt";
+                        core::spew($bak, $hdata);
+                    }
+                    $bcy = 0;
+                    $bcx = 0;
+                } elsif ($blarge == 0) {
+                    if ($bd == 1 || (length($bf) == 0 && scalar(@{$b->{"lines"}}) > 1) ||
+                        (length($bf) == 0 && length($b->{"lines"}->[0]) > 0)) {
+                        $bak = $sdir . "/buf_" . $bi . ".txt";
+                        my str $sdata = Smacs::File::serialize($b->{"lines"}, $b->{"eol"} // "\n", $b->{"final_newline"} // 0);
+                        core::spew($bak, $sdata);
+                    }
                 }
                 if (length($bf) > 0 || length($bak) > 0) {
                     $tsv = $tsv . "buf\t" . $bn . "\t" . $bf . "\t" . $bd . "\t" . $bcy . "\t" . $bcx . "\t" . $bak . "\n";
@@ -10994,6 +11097,10 @@ func gui_handle_cmd(str $payload) void {
                             my scalar $bp = Smacs::File::parse_text($bdata);
                             $BUFFERS->[$BUF_IDX]->{"lines"} = $bp->{"lines"};
                             $CL = $bp->{"lines"};
+                            $FILE_EOL = $bp->{"eol"};
+                            $FILE_FINAL_NL = $bp->{"final_newline"};
+                            $BUFFERS->[$BUF_IDX]->{"eol"} = $FILE_EOL;
+                            $BUFFERS->[$BUF_IDX]->{"final_newline"} = $FILE_FINAL_NL;
                             $DIRTY = 1;
                             note_buffer_changed();
                         }
@@ -11013,6 +11120,10 @@ func gui_handle_cmd(str $payload) void {
                         my scalar $bp = Smacs::File::parse_text($bdata);
                         $BUFFERS->[$BUF_IDX]->{"lines"} = $bp->{"lines"};
                         $CL = $bp->{"lines"};
+                        $FILE_EOL = $bp->{"eol"};
+                        $FILE_FINAL_NL = $bp->{"final_newline"};
+                        $BUFFERS->[$BUF_IDX]->{"eol"} = $FILE_EOL;
+                        $BUFFERS->[$BUF_IDX]->{"final_newline"} = $FILE_FINAL_NL;
                         $DIRTY = ($bd == 1) ? 1 : 0;
                         note_buffer_changed();
                         $CY = $bcy;
@@ -11038,6 +11149,41 @@ func gui_handle_cmd(str $payload) void {
                 $WINDOWS->[$WIN_IDX]->{"buf_idx"} = $BUF_IDX;
             }
             set_msg("Restored " . $restored_cnt . " buffer(s) from previous session.");
+        }
+        return;
+    }
+    if (length($payload) >= 10 && substr($payload, 0, 10) eq "find-live:") {
+        my str $rest = substr($payload, 10);
+        my int $colon = index($rest, ":");
+        if ($colon < 2) { return; }
+        my int $cs = (substr($rest, 0, 1) eq "1") ? 1 : 0;
+        my int $rx = (substr($rest, 1, 1) eq "1") ? 1 : 0;
+        my str $q = substr($rest, $colon + 1);
+        if (length($q) == 0) {
+            if ($SHIFT_MARK == 1) {
+                $MSET = 0;
+                $SHIFT_MARK = 0;
+            }
+            return;
+        }
+        if ($MSET == 1) {
+            my int $sy = $MY;
+            my int $sx = $MX;
+            if ($CY < $sy || ($CY == $sy && $CX < $sx)) {
+                $sy = $CY;
+                $sx = $CX;
+            }
+            $CY = $sy;
+            $CX = $sx;
+        }
+        if (gui_find_step($q, $cs, $rx, 0) == 1) {
+            set_msg("Match at line " . ($CY + 1));
+        } else {
+            if ($SHIFT_MARK == 1) {
+                $MSET = 0;
+                $SHIFT_MARK = 0;
+            }
+            set_msg("Not found: " . $q);
         }
         return;
     }
@@ -11297,8 +11443,74 @@ func mouse_xy_to_buf(int $rel_y, int $rel_col, int $win_width, int $gutter) scal
     return { "cy" => $ly, "cx" => length(get_line($ly)) };
 }
 
+func gui_scroll_delta(int $delta) void {
+    if ($delta == 0) { return; }
+    if ($COMP_ACTIVE == 1) {
+        my int $ct = scalar(@$COMP_LIST);
+        if ($ct > 0) {
+            my int $nidx = $COMP_IDX - $delta;
+            if ($nidx < 0) { $nidx = 0; }
+            if ($nidx >= $ct) { $nidx = $ct - 1; }
+            $COMP_IDX = $nidx;
+            $COMP_MOVED = 1;
+            comp_scroll_sync();
+            comp_set_status();
+        }
+        return;
+    }
+    if ($HEX_MODE == 1) {
+        my int $total = hex_data_len();
+        my int $max_pos = ($total > 0) ? ($total - 1) : 0;
+        my int $npos = $HEX_BYTE_POS - $delta * 3 * 16;
+        if ($npos < 0) { $npos = 0; }
+        if ($npos > $max_pos) { $npos = $max_pos; }
+        $HEX_BYTE_POS = $npos;
+        $HEX_NIBBLE = 0;
+        hex_pos_to_cursor();
+        scroll_adjust();
+        return;
+    }
+    if ($MODE eq "Term") {
+        if ($delta > 0) {
+            my int $vt = $BUFFERS->[$BUF_IDX]->{"term_vt"} // 0;
+            if ($vt != 0 && Smacs::Term::scrollback_count($vt) > 0) {
+                term_enter_copy_mode();
+                my int $vis_rows = win_edit_rows();
+                my int $max_sy = line_count() - $vis_rows;
+                if ($max_sy < 0) { $max_sy = 0; }
+                $SY = $CY - $vis_rows + 1 - $delta * 3;
+                if ($SY < 0) { $SY = 0; }
+                if ($SY > $max_sy) { $SY = $max_sy; }
+                if ($CY < $SY) { $CY = $SY; }
+                if ($CY >= $SY + $vis_rows) { $CY = $SY + $vis_rows - 1; }
+                if ($CY >= line_count()) { $CY = line_count() - 1; }
+                if ($CY < 0) { $CY = 0; }
+                my int $llen = length(get_line($CY));
+                if ($CX > $llen) { $CX = $llen; }
+            }
+        }
+        return;
+    }
+    my int $vis_rows = win_edit_rows();
+    my int $max_sy = line_count() - $vis_rows;
+    if ($max_sy < 0) { $max_sy = 0; }
+    my int $nsy = $SY - $delta * 3;
+    if ($MODE eq "Term-Copy" && $delta < 0 && $nsy > $max_sy) {
+        term_leave_copy_mode();
+        return;
+    }
+    if ($nsy < 0) { $nsy = 0; }
+    if ($nsy > $max_sy) { $nsy = $max_sy; }
+    $SY = $nsy;
+    if ($CY < $SY) { $CY = $SY; }
+    if ($CY >= $SY + $vis_rows) { $CY = $SY + $vis_rows - 1; }
+    if ($CY >= line_count()) { $CY = line_count() - 1; }
+    if ($CY < 0) { $CY = 0; }
+    my int $llen = length(get_line($CY));
+    if ($CX > $llen) { $CX = $llen; }
+}
+
 func gui_handle_mouse(str $spec) void {
-    if ($HEX_MODE == 1 || $MODE eq "Term") { return; }
     my int $cpos = index($spec, ":");
     if ($cpos < 0) { return; }
     my str $pstr = substr($spec, 0, $cpos);
@@ -11311,38 +11523,10 @@ func gui_handle_mouse(str $spec) void {
 
     # Mouse wheel up (64) / down (65)
     if ($btn == 64 || $btn == 65) {
-        if ($COMP_ACTIVE == 1) {
-            my int $ct = scalar(@$COMP_LIST);
-            if ($ct > 0) {
-                if ($btn == 64) {
-                    $COMP_IDX = ($COMP_IDX > 0) ? ($COMP_IDX - 1) : ($ct - 1);
-                } else {
-                    $COMP_IDX = ($COMP_IDX + 1 < $ct) ? ($COMP_IDX + 1) : 0;
-                }
-                $COMP_MOVED = 1;
-                comp_scroll_sync();
-                comp_set_status();
-            }
-            return;
-        }
-        my int $vis_rows = win_edit_rows();
-        my int $max_sy = line_count() - $vis_rows;
-        if ($max_sy < 0) { $max_sy = 0; }
-        if ($btn == 64) {
-            $SY = $SY - 3;
-            if ($SY < 0) { $SY = 0; }
-        } else {
-            $SY = $SY + 3;
-            if ($SY > $max_sy) { $SY = $max_sy; }
-        }
-        if ($CY < $SY) { $CY = $SY; }
-        if ($WORD_WRAP == 0 && $CY >= $SY + $vis_rows) { $CY = $SY + $vis_rows - 1; }
-        if ($CY >= line_count()) { $CY = line_count() - 1; }
-        if ($CY < 0) { $CY = 0; }
-        my int $llen = length(get_line($CY));
-        if ($CX > $llen) { $CX = $llen; }
+        gui_scroll_delta(($btn == 64) ? 1 : -1);
         return;
     }
+    if ($HEX_MODE == 1 || $MODE eq "Term") { return; }
 
     my int $scr_row = $row - 1;
     my int $scr_col = $col - 1;

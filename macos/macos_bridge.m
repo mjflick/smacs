@@ -85,6 +85,18 @@ const char *smacs_mac_pop_open_file(void) {
     return ret_buf;
 }
 
+static int g_scroll_steps = 0;
+static int g_scroll_col = 1;
+static int g_scroll_row = 1;
+
+int smacs_mac_pop_scroll(int *out_col, int *out_row) {
+    if (out_col) *out_col = g_scroll_col;
+    if (out_row) *out_row = g_scroll_row;
+    int s = g_scroll_steps;
+    g_scroll_steps = 0;
+    return s;
+}
+
 /* -------------------------------------------------------------------------
  * Executable directory, app icon, window state, clipboard
  * ------------------------------------------------------------------------- */
@@ -396,12 +408,27 @@ static double g_pad_y = 6.0;
 static double g_scroll_accum = 0.0;
 static int g_find_open = 0;
 static volatile int g_find_esc_flag = 0;
+static volatile int g_find_enter_flag = 0;
 
 void smacs_mac_focus_area(void) {
     @autoreleasepool {
         if (g_main_win && g_area_view) {
             [g_main_win makeFirstResponder:g_area_view];
         }
+    }
+}
+
+void smacs_mac_focus_entry(int64_t ui_entry_ptr) {
+    if (!ui_entry_ptr) return;
+    @autoreleasepool {
+        NSTextField *fld = (NSTextField *)(uintptr_t)uiControlHandle(uiControl((uiEntry *)(intptr_t)ui_entry_ptr));
+        if (!fld || !g_main_win) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (g_main_win && fld) {
+                [g_main_win makeFirstResponder:fld];
+                [fld selectText:nil];
+            }
+        });
     }
 }
 
@@ -412,6 +439,12 @@ void smacs_mac_set_find_open(int open) {
 int smacs_mac_pop_find_esc(void) {
     int v = g_find_esc_flag;
     g_find_esc_flag = 0;
+    return v;
+}
+
+int smacs_mac_pop_find_enter(void) {
+    int v = g_find_enter_flag;
+    g_find_enter_flag = 0;
     return v;
 }
 
@@ -496,22 +529,46 @@ void smacs_mac_install_hooks(int64_t ui_win_ptr, int64_t ui_area_ptr) {
                     if (!g_main_win || [event window] != g_main_win) return event;
                     id fr = [g_main_win firstResponder];
                     unsigned short kc = [event keyCode];
-                    if (fr && [fr isKindOfClass:[NSTextView class]]) {
-                        if (g_find_open && kc == 53) {
-                            g_find_esc_flag = 1;
-                            if (g_area_view) [g_main_win makeFirstResponder:g_area_view];
-                            return nil;
-                        }
-                        return event;
-                    }
-
                     NSEventModifierFlags flags = [event modifierFlags];
                     BOOL hasCmd   = (flags & NSEventModifierFlagCommand) != 0;
                     BOOL hasCtrl  = (flags & NSEventModifierFlagControl) != 0;
                     BOOL hasAlt   = (flags & NSEventModifierFlagOption) != 0;
                     BOOL hasShift = (flags & NSEventModifierFlagShift) != 0;
 
+                    BOOL isTextInput = (fr && ([fr isKindOfClass:[NSTextView class]] ||
+                                               [fr isKindOfClass:[NSTextField class]]));
+                    if (isTextInput) {
+                        if (g_find_open) {
+                            if (kc == 53) {
+                                g_find_esc_flag = 1;
+                                if (g_area_view) [g_main_win makeFirstResponder:g_area_view];
+                                return nil;
+                            }
+                            if (kc == 36 || kc == 76) {
+                                g_find_enter_flag = hasShift ? -1 : 1;
+                                return nil;
+                            }
+                            if (hasCmd && !hasCtrl && !hasAlt && kc == 5) {
+                                g_find_enter_flag = hasShift ? -1 : 1;
+                                return nil;
+                            }
+                            if (hasCmd && !hasCtrl && !hasAlt && !hasShift && kc == 3) {
+                                g_find_enter_flag = 2;
+                                return nil;
+                            }
+                        }
+                        return event;
+                    }
+
                     if (hasCmd) {
+                        if (!hasCtrl && !hasAlt && !hasShift && kc == 3) {
+                            g_find_enter_flag = 2;
+                            return nil;
+                        }
+                        if (!hasCtrl && !hasAlt && kc == 5 && g_find_open) {
+                            g_find_enter_flag = hasShift ? -1 : 1;
+                            return nil;
+                        }
                         /* Let Ctrl+Cmd+F (fullscreen) & menu shortcuts pass to AppKit */
                         if (kc == 123) { push_key_cstr("\x01"); return nil; }      /* Cmd+Left -> C-a */
                         if (kc == 124) { push_key_cstr("\x05"); return nil; }      /* Cmd+Right -> C-e */
@@ -641,17 +698,12 @@ void smacs_mac_install_hooks(int64_t ui_win_ptr, int64_t ui_area_ptr) {
                         steps = (dy > 0) ? 1 : -1;
                     }
 
-                    while (steps > 0) {
-                        char seq[48];
-                        snprintf(seq, sizeof(seq), "\x1b[<64;%d;%dM", col, row);
-                        push_key_cstr(seq);
-                        steps--;
-                    }
-                    while (steps < 0) {
-                        char seq[48];
-                        snprintf(seq, sizeof(seq), "\x1b[<65;%d;%dM", col, row);
-                        push_key_cstr(seq);
-                        steps++;
+                    if (steps != 0) {
+                        g_scroll_steps += steps;
+                        if (g_scroll_steps > 64) g_scroll_steps = 64;
+                        if (g_scroll_steps < -64) g_scroll_steps = -64;
+                        g_scroll_col = col;
+                        g_scroll_row = row;
                     }
                     return nil;
                 }];
@@ -660,10 +712,14 @@ void smacs_mac_install_hooks(int64_t ui_win_ptr, int64_t ui_area_ptr) {
 }
 
 extern void smacs_mac_comp_cleanup(void);
+static void smacs_vt_cache_cleanup(void);
 
 void smacs_mac_remove_hooks(void) {
     @autoreleasepool {
+        smacs_vt_cache_cleanup();
         smacs_mac_comp_cleanup();
+        g_scroll_steps = 0;
+        g_find_enter_flag = 0;
         if (g_key_mon) {
             [NSEvent removeMonitor:g_key_mon];
             g_key_mon = nil;
@@ -930,6 +986,83 @@ typedef struct {
     uint8_t attr;
 } SmacsStyleRun;
 
+typedef struct {
+    double x, w;
+    double r, g, b;
+} SmacsBgRun;
+
+typedef struct {
+    uint32_t fg;
+    uint32_t bg;
+    uint8_t attr;
+    char bytes[8];
+} SmacsCellSnap;
+
+typedef struct {
+    int valid;
+    int block_cur_c;
+    SmacsCellSnap *snap;
+    SmacsBgRun *bg_runs;
+    int bg_count;
+    int bg_cap;
+    uiDrawTextLayout *tl;
+} SmacsVtRowCache;
+
+static uiFontDescriptor g_vt_base_font;
+static int g_vt_base_font_loaded = 0;
+
+static SmacsVtRowCache *g_vt_rows = NULL;
+static int g_vt_cache_rows = 0;
+static int g_vt_cache_cols = 0;
+static int g_vt_cache_theme = -1;
+static double g_vt_cache_font_size = 0.0;
+static double g_vt_cache_cell_w = 0.0;
+static double g_vt_cache_cell_h = 0.0;
+static char g_vt_cache_font_family[256];
+
+static void smacs_vt_cache_free_rows(void) {
+    if (g_vt_rows) {
+        for (int r = 0; r < g_vt_cache_rows; r++) {
+            if (g_vt_rows[r].tl) {
+                uiDrawFreeTextLayout(g_vt_rows[r].tl);
+                g_vt_rows[r].tl = NULL;
+            }
+            free(g_vt_rows[r].snap);
+            free(g_vt_rows[r].bg_runs);
+        }
+        free(g_vt_rows);
+        g_vt_rows = NULL;
+    }
+    g_vt_cache_rows = 0;
+    g_vt_cache_cols = 0;
+}
+
+static void smacs_vt_cache_cleanup(void) {
+    smacs_vt_cache_free_rows();
+    g_vt_cache_theme = -1;
+    g_vt_cache_font_size = 0.0;
+    g_vt_cache_cell_w = 0.0;
+    g_vt_cache_cell_h = 0.0;
+    g_vt_cache_font_family[0] = '\0';
+    if (g_vt_base_font_loaded) {
+        uiFreeFontDescriptor(&g_vt_base_font);
+        memset(&g_vt_base_font, 0, sizeof(g_vt_base_font));
+        g_vt_base_font_loaded = 0;
+    }
+}
+
+static void smacs_vt_bg_push(SmacsVtRowCache *rc, double x, double w, double r, double g, double b) {
+    if (rc->bg_count >= rc->bg_cap) {
+        int ncap = rc->bg_cap > 0 ? rc->bg_cap * 2 : 8;
+        SmacsBgRun *nb = (SmacsBgRun *)realloc(rc->bg_runs, sizeof(SmacsBgRun) * (size_t)ncap);
+        if (!nb) return;
+        rc->bg_runs = nb;
+        rc->bg_cap = ncap;
+    }
+    SmacsBgRun *br = &rc->bg_runs[rc->bg_count++];
+    br->x = x; br->w = w; br->r = r; br->g = g; br->b = b;
+}
+
 static int resolve_theme_id(int theme_id) {
     if (theme_id == 4) {
         return smacs_mac_is_dark_mode() ? 0 : 1;
@@ -1187,18 +1320,40 @@ void smacs_mac_draw_vt(int64_t ui_ctx_ptr, int64_t vt_ptr, double area_w, double
     double px = g_pad_x;
     double py = g_pad_y;
 
-    uiFontDescriptor base;
-    memset(&base, 0, sizeof(base));
-    uiLoadControlFont(&base);
-    uiFontDescriptor custom = base;
-    if (font_family && font_family[0] != '\0') {
-        custom.Family = (char *)font_family;
+    if (!g_vt_base_font_loaded) {
+        memset(&g_vt_base_font, 0, sizeof(g_vt_base_font));
+        uiLoadControlFont(&g_vt_base_font);
+        g_vt_base_font_loaded = 1;
     }
-    custom.Size = (font_size >= 8.0) ? font_size : 14.0;
+    uiFontDescriptor custom = g_vt_base_font;
+    const char *ff_name = (font_family && font_family[0] != '\0') ? font_family : "";
+    if (ff_name[0] != '\0') {
+        custom.Family = (char *)ff_name;
+    }
+    double fsize = (font_size >= 8.0) ? font_size : 14.0;
+    custom.Size = fsize;
 
+    if (!g_vt_rows || g_vt_cache_rows != rows || g_vt_cache_cols != cols ||
+        g_vt_cache_theme != theme_id || g_vt_cache_font_size != fsize ||
+        g_vt_cache_cell_w != cw || g_vt_cache_cell_h != ch ||
+        strncmp(g_vt_cache_font_family, ff_name, sizeof(g_vt_cache_font_family) - 1) != 0) {
+        smacs_vt_cache_free_rows();
+        g_vt_rows = (SmacsVtRowCache *)calloc((size_t)rows, sizeof(SmacsVtRowCache));
+        if (!g_vt_rows) return;
+        g_vt_cache_rows = rows;
+        g_vt_cache_cols = cols;
+        g_vt_cache_theme = theme_id;
+        g_vt_cache_font_size = fsize;
+        g_vt_cache_cell_w = cw;
+        g_vt_cache_cell_h = ch;
+        snprintf(g_vt_cache_font_family, sizeof(g_vt_cache_font_family), "%s", ff_name);
+    }
+
+    SmacsCellSnap *row_snap = (SmacsCellSnap *)malloc(sizeof(SmacsCellSnap) * (size_t)cols);
     SmacsStyleRun *runs = (SmacsStyleRun *)malloc(sizeof(SmacsStyleRun) * (size_t)(cols + 2));
-    if (!runs) {
-        uiFreeFontDescriptor(&base);
+    if (!row_snap || !runs) {
+        free(row_snap);
+        free(runs);
         return;
     }
 
@@ -1208,130 +1363,181 @@ void smacs_mac_draw_vt(int64_t ui_ctx_ptr, int64_t vt_ptr, double area_w, double
         double ry = py + (double)r * ch;
         if (ry > area_h) break;
 
-        /* 1. Coalesce and draw cell background rectangles */
-        int run_start_c = -1;
-        double run_bg_r = 0, run_bg_g = 0, run_bg_b = 0;
-        int has_bg_run = 0;
+        int block_cur_c = (show_cursor && cursor_style == 1 && r == cur_r && cur_c >= 0 && cur_c < cols)
+            ? cur_c : -1;
 
+        /* Single pass snapshot of row cells (zeroed so padding/tail bytes are deterministic for memcmp) */
+        memset(row_snap, 0, sizeof(SmacsCellSnap) * (size_t)cols);
         for (int c = 0; c < cols; c++) {
             uint32_t fg = 0, bg = 0;
             uint8_t attr = 0;
-            smacs_vt_get_cell(vt_ptr, r, c, &fg, &bg, &attr);
-
-            double fr, fg_c, fb, br, bg_c, bb;
-            decode_vt_color(fg, 1, th, &fr, &fg_c, &fb);
-            decode_vt_color(bg, 0, th, &br, &bg_c, &bb);
-            if (attr & 0x10) { /* SMACS_VT_ATTR_REV */
-                double tr = fr, tg = fg_c, tb = fb;
-                fr = br; fg_c = bg_c; fb = bb;
-                br = tr; bg_c = tg; bb = tb;
+            const char *g = smacs_vt_get_cell(vt_ptr, r, c, &fg, &bg, &attr);
+            SmacsCellSnap *cs = &row_snap[c];
+            cs->fg = fg;
+            cs->bg = bg;
+            cs->attr = attr;
+            if (g && g[0]) {
+                size_t gl = strnlen(g, 7);
+                memcpy(cs->bytes, g, gl);
+                cs->bytes[gl] = '\0';
+            } else {
+                cs->bytes[0] = ' ';
+                cs->bytes[1] = '\0';
             }
-            if (show_cursor && cursor_style == 1 && r == cur_r && c == cur_c) {
-                br = th->cursor[0];
-                bg_c = th->cursor[1];
-                bb = th->cursor[2];
-            }
+        }
 
-            int is_default_bg = (br == th->bg[0] && bg_c == th->bg[1] && bb == th->bg[2]);
-            if (!is_default_bg) {
-                if (has_bg_run && br == run_bg_r && bg_c == run_bg_g && bb == run_bg_b) {
-                    /* continue run */
-                } else {
-                    if (has_bg_run) {
-                        fill_solid_rect(ctx, px + (double)run_start_c * cw, ry,
-                                        (double)(c - run_start_c) * cw + 0.5, ch + 0.5,
-                                        run_bg_r, run_bg_g, run_bg_b, 1.0);
+        SmacsVtRowCache *rc = &g_vt_rows[r];
+        int cache_hit = (rc->valid && rc->snap && rc->block_cur_c == block_cur_c &&
+                         memcmp(rc->snap, row_snap, sizeof(SmacsCellSnap) * (size_t)cols) == 0);
+
+        if (!cache_hit) {
+            if (!rc->snap) {
+                rc->snap = (SmacsCellSnap *)malloc(sizeof(SmacsCellSnap) * (size_t)cols);
+            }
+            if (rc->snap) {
+                memcpy(rc->snap, row_snap, sizeof(SmacsCellSnap) * (size_t)cols);
+            }
+            if (rc->tl) {
+                uiDrawFreeTextLayout(rc->tl);
+                rc->tl = NULL;
+            }
+            rc->bg_count = 0;
+            rc->block_cur_c = block_cur_c;
+
+            /* 1. Coalesce non-default cell background rectangles */
+            int run_start_c = -1;
+            double run_bg_r = 0, run_bg_g = 0, run_bg_b = 0;
+            int has_bg_run = 0;
+            int has_visible_glyph = 0;
+
+            for (int c = 0; c < cols; c++) {
+                const SmacsCellSnap *cs = &row_snap[c];
+                double fr, fg_c, fb, br, bg_c, bb;
+                decode_vt_color(cs->fg, 1, th, &fr, &fg_c, &fb);
+                decode_vt_color(cs->bg, 0, th, &br, &bg_c, &bb);
+                if (cs->attr & 0x10) { /* SMACS_VT_ATTR_REV */
+                    double tr = fr, tg = fg_c, tb = fb;
+                    fr = br; fg_c = bg_c; fb = bb;
+                    br = tr; bg_c = tg; bb = tb;
+                }
+                if (c == block_cur_c) {
+                    br = th->cursor[0];
+                    bg_c = th->cursor[1];
+                    bb = th->cursor[2];
+                }
+                if (!(cs->bytes[0] == ' ' && cs->bytes[1] == '\0') || (cs->attr & 0x08)) {
+                    has_visible_glyph = 1;
+                }
+
+                int is_default_bg = (br == th->bg[0] && bg_c == th->bg[1] && bb == th->bg[2]);
+                if (!is_default_bg) {
+                    if (has_bg_run && br == run_bg_r && bg_c == run_bg_g && bb == run_bg_b) {
+                        /* continue run */
+                    } else {
+                        if (has_bg_run) {
+                            smacs_vt_bg_push(rc, px + (double)run_start_c * cw,
+                                             (double)(c - run_start_c) * cw + 0.5,
+                                             run_bg_r, run_bg_g, run_bg_b);
+                        }
+                        run_start_c = c;
+                        run_bg_r = br; run_bg_g = bg_c; run_bg_b = bb;
+                        has_bg_run = 1;
                     }
-                    run_start_c = c;
-                    run_bg_r = br; run_bg_g = bg_c; run_bg_b = bb;
-                    has_bg_run = 1;
+                } else if (has_bg_run) {
+                    smacs_vt_bg_push(rc, px + (double)run_start_c * cw,
+                                     (double)(c - run_start_c) * cw + 0.5,
+                                     run_bg_r, run_bg_g, run_bg_b);
+                    has_bg_run = 0;
                 }
-            } else if (has_bg_run) {
-                fill_solid_rect(ctx, px + (double)run_start_c * cw, ry,
-                                (double)(c - run_start_c) * cw + 0.5, ch + 0.5,
-                                run_bg_r, run_bg_g, run_bg_b, 1.0);
-                has_bg_run = 0;
             }
-        }
-        if (has_bg_run) {
-            fill_solid_rect(ctx, px + (double)run_start_c * cw, ry,
-                            (double)(cols - run_start_c) * cw + 0.5, ch + 0.5,
-                            run_bg_r, run_bg_g, run_bg_b, 1.0);
-        }
-
-        /* 2. Build one attributed string per row with contiguous style runs */
-        uiAttributedString *as = uiNewAttributedString("");
-        int nruns = 0;
-        size_t byte_pos = 0;
-
-        for (int c = 0; c < cols; c++) {
-            uint32_t fg = 0, bg = 0;
-            uint8_t attr = 0;
-            const char *glyph = smacs_vt_get_cell(vt_ptr, r, c, &fg, &bg, &attr);
-            if (attr & 0x80) continue; /* SMACS_VT_ATTR_CONT */
-
-            double fr, fg_c, fb, br, bg_c, bb;
-            decode_vt_color(fg, 1, th, &fr, &fg_c, &fb);
-            decode_vt_color(bg, 0, th, &br, &bg_c, &bb);
-            if (attr & 0x10) {
-                double tr = fr, tg = fg_c, tb = fb;
-                fr = br; fg_c = bg_c; fb = bb;
-                br = tr; bg_c = tg; bb = tb;
+            if (has_bg_run) {
+                smacs_vt_bg_push(rc, px + (double)run_start_c * cw,
+                                 (double)(cols - run_start_c) * cw + 0.5,
+                                 run_bg_r, run_bg_g, run_bg_b);
             }
-            if (show_cursor && cursor_style == 1 && r == cur_r && c == cur_c) {
-                fr = th->bg[0];
-                fg_c = th->bg[1];
-                fb = th->bg[2];
-            }
-            double alpha = (attr & 0x02) ? 0.55 : 1.0; /* SMACS_VT_ATTR_DIM */
-            uint8_t s_attr = attr & (0x01 | 0x04 | 0x08); /* bold | italic | underline */
 
-            size_t glen = strlen(glyph);
-            if (glen == 0) { glyph = " "; glen = 1; }
-            uiAttributedStringAppendUnattributed(as, glyph);
+            /* 2. Build attributed string & CoreText layout only if row has visible glyphs */
+            if (has_visible_glyph) {
+                uiAttributedString *as = uiNewAttributedString("");
+                int nruns = 0;
+                size_t byte_pos = 0;
 
-            if (nruns > 0) {
-                SmacsStyleRun *prev = &runs[nruns - 1];
-                if (prev->r == fr && prev->g == fg_c && prev->b == fb &&
-                    prev->a == alpha && prev->attr == s_attr) {
-                    prev->len += glen;
+                for (int c = 0; c < cols; c++) {
+                    const SmacsCellSnap *cs = &row_snap[c];
+                    if (cs->attr & 0x80) continue; /* SMACS_VT_ATTR_CONT */
+
+                    double fr, fg_c, fb, br, bg_c, bb;
+                    decode_vt_color(cs->fg, 1, th, &fr, &fg_c, &fb);
+                    decode_vt_color(cs->bg, 0, th, &br, &bg_c, &bb);
+                    if (cs->attr & 0x10) {
+                        double tr = fr, tg = fg_c, tb = fb;
+                        fr = br; fg_c = bg_c; fb = bb;
+                        br = tr; bg_c = tg; bb = tb;
+                    }
+                    if (c == block_cur_c) {
+                        fr = th->bg[0];
+                        fg_c = th->bg[1];
+                        fb = th->bg[2];
+                    }
+                    double alpha = (cs->attr & 0x02) ? 0.55 : 1.0; /* SMACS_VT_ATTR_DIM */
+                    uint8_t s_attr = cs->attr & (0x01 | 0x04 | 0x08); /* bold | italic | underline */
+
+                    const char *glyph = cs->bytes;
+                    size_t glen = strlen(glyph);
+                    if (glen == 0) { glyph = " "; glen = 1; }
+                    uiAttributedStringAppendUnattributed(as, glyph);
+
+                    if (nruns > 0) {
+                        SmacsStyleRun *prev = &runs[nruns - 1];
+                        if (prev->r == fr && prev->g == fg_c && prev->b == fb &&
+                            prev->a == alpha && prev->attr == s_attr) {
+                            prev->len += glen;
+                            byte_pos += glen;
+                            continue;
+                        }
+                    }
+                    SmacsStyleRun *nr = &runs[nruns++];
+                    nr->start = byte_pos;
+                    nr->len = glen;
+                    nr->r = fr; nr->g = fg_c; nr->b = fb; nr->a = alpha;
+                    nr->attr = s_attr;
                     byte_pos += glen;
-                    continue;
                 }
+
+                for (int ri = 0; ri < nruns; ri++) {
+                    SmacsStyleRun *sr = &runs[ri];
+                    size_t s0 = sr->start;
+                    size_t s1 = sr->start + sr->len;
+                    uiAttributedStringSetAttribute(as, uiNewColorAttribute(sr->r, sr->g, sr->b, sr->a), s0, s1);
+                    if (sr->attr & 0x01) {
+                        uiAttributedStringSetAttribute(as, uiNewWeightAttribute(uiTextWeightBold), s0, s1);
+                    }
+                    if (sr->attr & 0x04) {
+                        uiAttributedStringSetAttribute(as, uiNewItalicAttribute(uiTextItalicItalic), s0, s1);
+                    }
+                    if (sr->attr & 0x08) {
+                        uiAttributedStringSetAttribute(as, uiNewUnderlineAttribute(uiUnderlineSingle), s0, s1);
+                    }
+                }
+
+                uiDrawTextLayoutParams params;
+                params.String = as;
+                params.DefaultFont = &custom;
+                params.Width = 100000.0;
+                params.Align = uiDrawTextAlignLeft;
+                rc->tl = uiDrawNewTextLayout(&params);
+                uiFreeAttributedString(as);
             }
-            SmacsStyleRun *nr = &runs[nruns++];
-            nr->start = byte_pos;
-            nr->len = glen;
-            nr->r = fr; nr->g = fg_c; nr->b = fb; nr->a = alpha;
-            nr->attr = s_attr;
-            byte_pos += glen;
+            rc->valid = (rc->snap != NULL);
         }
 
-        for (int ri = 0; ri < nruns; ri++) {
-            SmacsStyleRun *sr = &runs[ri];
-            size_t s0 = sr->start;
-            size_t s1 = sr->start + sr->len;
-            uiAttributedStringSetAttribute(as, uiNewColorAttribute(sr->r, sr->g, sr->b, sr->a), s0, s1);
-            if (sr->attr & 0x01) {
-                uiAttributedStringSetAttribute(as, uiNewWeightAttribute(uiTextWeightBold), s0, s1);
-            }
-            if (sr->attr & 0x04) {
-                uiAttributedStringSetAttribute(as, uiNewItalicAttribute(uiTextItalicItalic), s0, s1);
-            }
-            if (sr->attr & 0x08) {
-                uiAttributedStringSetAttribute(as, uiNewUnderlineAttribute(uiUnderlineSingle), s0, s1);
-            }
+        for (int bi = 0; bi < rc->bg_count; bi++) {
+            const SmacsBgRun *br = &rc->bg_runs[bi];
+            fill_solid_rect(ctx, br->x, ry, br->w, ch + 0.5, br->r, br->g, br->b, 1.0);
         }
-
-        uiDrawTextLayoutParams params;
-        params.String = as;
-        params.DefaultFont = &custom;
-        params.Width = 100000.0;
-        params.Align = uiDrawTextAlignLeft;
-        uiDrawTextLayout *tl = uiDrawNewTextLayout(&params);
-        uiDrawText(ctx, tl, px, ry);
-        uiDrawFreeTextLayout(tl);
-        uiFreeAttributedString(as);
+        if (rc->tl) {
+            uiDrawText(ctx, rc->tl, px, ry);
+        }
     }
 
     /* 3. Draw vertical Bar cursor when cursor_style == 0 */
@@ -1361,8 +1567,8 @@ void smacs_mac_draw_vt(int64_t ui_ctx_ptr, int64_t vt_ptr, double area_w, double
                         th->fg[0], th->fg[1], th->fg[2], 0.34);
     }
 
+    free(row_snap);
     free(runs);
-    uiFreeFontDescriptor(&base);
 }
 
 /* -------------------------------------------------------------------------

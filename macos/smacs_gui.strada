@@ -16,6 +16,7 @@ extern void smacs_mac_set_app_icon(const char *icns_path);
 extern void smacs_mac_install_hooks(int64_t ui_win_ptr, int64_t ui_area_ptr);
 extern void smacs_mac_remove_hooks(void);
 extern int smacs_mac_pop_key(char *out_buf, int max_len);
+extern int smacs_mac_pop_scroll(int *out_col, int *out_row);
 extern const char *smacs_mac_pop_open_file(void);
 extern void smacs_mac_set_menu_shortcut(const char *menu_title, const char *item_title,
                                         const char *key_equiv, int shift, int alt, int ctrl);
@@ -40,8 +41,10 @@ extern int smacs_mac_pop_clear_recent(void);
 extern void smacs_mac_print_file(const char *filepath, const char *title,
                                  const char *font_family, double font_size);
 extern void smacs_mac_focus_area(void);
+extern void smacs_mac_focus_entry(int64_t ui_entry_ptr);
 extern void smacs_mac_set_find_open(int open);
 extern int smacs_mac_pop_find_esc(void);
+extern int smacs_mac_pop_find_enter(void);
 extern void smacs_mac_launch_new_window(void);
 extern void smacs_mac_comp_update(int cursor_row, int anchor_col, int selected_idx, int total_count,
                                   const char *prefix, const char *items_tsv,
@@ -87,6 +90,18 @@ func bridge_pop_key() str {
         int n = smacs_mac_pop_key(buf, (int)sizeof(buf));
         if (n <= 0) return strada_new_str("");
         return strada_new_str_len(buf, (size_t)n);
+    }
+}
+
+func bridge_pop_scroll() scalar {
+    __C__ {
+        int col = 1, row = 1;
+        int delta = smacs_mac_pop_scroll(&col, &row);
+        StradaValue *hv = strada_new_hash();
+        strada_hash_set_take(hv->value.hv, "delta", strada_new_int(delta));
+        strada_hash_set_take(hv->value.hv, "col", strada_new_int(col));
+        strada_hash_set_take(hv->value.hv, "row", strada_new_int(row));
+        return strada_ref_create_take(hv);
     }
 }
 
@@ -244,12 +259,20 @@ func bridge_focus_area() void {
     __C__ { smacs_mac_focus_area(); }
 }
 
+func bridge_focus_entry(int $ent) void {
+    __C__ { smacs_mac_focus_entry((int64_t)strada_to_int(ent)); }
+}
+
 func bridge_set_find_open(int $open) void {
     __C__ { smacs_mac_set_find_open((int)strada_to_int(open)); }
 }
 
 func bridge_pop_find_esc() int {
     __C__ { return strada_new_int(smacs_mac_pop_find_esc()); }
+}
+
+func bridge_pop_find_enter() int {
+    __C__ { return strada_new_int(smacs_mac_pop_find_enter()); }
 }
 
 func bridge_launch_new_window() void {
@@ -506,7 +529,7 @@ func open_find_bar(scalar $st, int $with_replace) void {
         StradaGUI::LibUI::control_hide($st->{"btn_repl_all"});
     }
     bridge_set_find_open(1);
-    StradaGUI::LibUI::control_focus($st->{"ent_find"});
+    bridge_focus_entry($st->{"ent_find"});
 }
 
 func close_find_bar(scalar $st) void {
@@ -784,6 +807,7 @@ func main() int {
         "dragging" => 0,
         "drag_col" => 0,
         "drag_row" => 0,
+        "drag_pending" => 0,
         "sb_sy" => 0,
         "sb_vis" => 40,
         "sb_total" => 1,
@@ -995,6 +1019,22 @@ func main() int {
     $state{"chk_case"} = $chk_case;
     $state{"chk_regex"} = $chk_regex;
 
+    StradaGUI::LibUI::entry_on_changed($ent_find, func (int $e) void {
+        my str $q = StradaGUI::LibUI::entry_text($ent_find);
+        send_guicmd($st_ref, "find-live:" . find_flags_str($st_ref) . ":" . $q);
+    });
+    StradaGUI::LibUI::checkbox_on_toggled($chk_case, func (int $c) void {
+        my str $q = StradaGUI::LibUI::entry_text($ent_find);
+        if (length($q) > 0) {
+            send_guicmd($st_ref, "find-live:" . find_flags_str($st_ref) . ":" . $q);
+        }
+    });
+    StradaGUI::LibUI::checkbox_on_toggled($chk_regex, func (int $c) void {
+        my str $q = StradaGUI::LibUI::entry_text($ent_find);
+        if (length($q) > 0) {
+            send_guicmd($st_ref, "find-live:" . find_flags_str($st_ref) . ":" . $q);
+        }
+    });
     StradaGUI::LibUI::button_on_clicked($btn_next, func (int $b) void {
         my str $q = StradaGUI::LibUI::entry_text($ent_find);
         if (length($q) > 0) {
@@ -1157,11 +1197,16 @@ func main() int {
                 } elsif ($cnt >= 3) {
                     send_guicmd($st_ref, "select-line");
                 }
-                $st_ref->{"dragging"} = 1;
+                $st_ref->{"dragging"} = ($cnt == 1) ? 1 : 0;
+                $st_ref->{"drag_pending"} = 0;
                 $st_ref->{"drag_col"} = $col;
                 $st_ref->{"drag_row"} = $row;
             } elsif ($up == 1) {
                 if ($st_ref->{"dragging"} == 1) {
+                    if ($st_ref->{"drag_pending"} == 1) {
+                        $st_ref->{"drag_pending"} = 0;
+                        send_raw($st_ref, chr(27) . "[<32;" . $st_ref->{"drag_col"} . ";" . $st_ref->{"drag_row"} . "M");
+                    }
                     $st_ref->{"dragging"} = 0;
                     send_raw($st_ref, chr(27) . "[<0;" . $col . ";" . $row . "m");
                 }
@@ -1169,7 +1214,7 @@ func main() int {
                 if ($col != $st_ref->{"drag_col"} || $row != $st_ref->{"drag_row"}) {
                     $st_ref->{"drag_col"} = $col;
                     $st_ref->{"drag_row"} = $row;
-                    send_raw($st_ref, chr(27) . "[<32;" . $col . ";" . $row . "M");
+                    $st_ref->{"drag_pending"} = 1;
                 }
             }
         },
@@ -1190,13 +1235,11 @@ func main() int {
     my int $btn_md_ref = StradaGUI::LibUI::new_button("↻");
     StradaGUI::LibUI::box_append($md_hdr, $lbl_md, 1);
     StradaGUI::LibUI::box_append($md_hdr, $btn_md_ref, 0);
-    my int $md_browser = StradaGUI::LibUI::new_browser("", 400);
     StradaGUI::LibUI::box_append($md_box, $md_hdr, 0);
-    StradaGUI::LibUI::box_append($md_box, $md_browser, 1);
     bridge_set_fixed_width($md_box, 420.0);
 
     $state{"md_box"} = $md_box;
-    $state{"md_browser"} = $md_browser;
+    $state{"md_browser"} = 0;
 
     my str $md_tmp_path = "/tmp/smacs_md_" . core::getpid() . ".md";
     my str $print_tmp_path = "/tmp/smacs_print_" . core::getpid() . ".txt";
@@ -1456,6 +1499,11 @@ func main() int {
         my int $nv = ($st_ref->{"md_visible"} == 1) ? 0 : 1;
         $st_ref->{"md_visible"} = $nv;
         if ($nv == 1) {
+            if ($st_ref->{"md_browser"} == 0) {
+                my int $mb = StradaGUI::LibUI::new_browser("", 400);
+                StradaGUI::LibUI::box_append($md_box, $mb, 1);
+                $st_ref->{"md_browser"} = $mb;
+            }
             StradaGUI::LibUI::control_show($md_box);
             send_guicmd($st_ref, "export-md:" . $md_tmp_path);
         } else {
@@ -1672,6 +1720,22 @@ func main() int {
             close_find_bar($st_ref);
         }
 
+        # 1b. Handle Cmd+F / Return / Shift+Return / Cmd+G / Shift+Cmd+G in Find bar
+        my int $fe = bridge_pop_find_enter();
+        if ($fe == 2) {
+            open_find_bar($st_ref, 0);
+        } elsif ($fe == 1) {
+            my str $q = StradaGUI::LibUI::entry_text($ent_find);
+            if (length($q) > 0) {
+                send_guicmd($st_ref, "find-next:" . find_flags_str($st_ref) . ":" . $q);
+            }
+        } elsif ($fe == -1) {
+            my str $q = StradaGUI::LibUI::entry_text($ent_find);
+            if (length($q) > 0) {
+                send_guicmd($st_ref, "find-prev:" . find_flags_str($st_ref) . ":" . $q);
+            }
+        }
+
         # 2. Clear recent menu if requested
         if (bridge_pop_clear_recent() == 1) {
             $st_ref->{"recent"} = [];
@@ -1686,11 +1750,23 @@ func main() int {
             bridge_focus_area();
         }
 
-        # 3. Drain native keyboard & scroll wheel events
+        # 3. Drain native keyboard events
         my str $k = bridge_pop_key();
         while (length($k) > 0) {
             send_raw($st_ref, $k);
             $k = bridge_pop_key();
+        }
+
+        # 3a. Flush coalesced mouse drag selection position
+        if ($st_ref->{"drag_pending"} == 1) {
+            $st_ref->{"drag_pending"} = 0;
+            send_raw($st_ref, chr(27) . "[<32;" . $st_ref->{"drag_col"} . ";" . $st_ref->{"drag_row"} . "M");
+        }
+
+        # 3b. Drain coalesced scroll wheel delta as a single command
+        my scalar $sc = bridge_pop_scroll();
+        if (defined($sc) && $sc->{"delta"} != 0) {
+            send_guicmd($st_ref, "scroll-delta:" . $sc->{"delta"} . ":" . $sc->{"col"} . ":" . $sc->{"row"});
         }
 
         # 4. Drain Finder / Drag&Drop / Recent-File open requests
@@ -1803,9 +1879,12 @@ func main() int {
                 } elsif (length($msg) > 9 && substr($msg, 0, 9) eq "md-ready:") {
                     my str $ep = substr($msg, 9);
                     if (file_exists($ep) == 1) {
-                        my str $md = core::slurp($ep);
-                        my str $html = Smacs::Markdown::to_html($md, resolved_is_dark($st_ref));
-                        StradaGUI::LibUI::browser_set_html($md_browser, $html);
+                        my int $mb = $st_ref->{"md_browser"};
+                        if ($mb != 0) {
+                            my str $md = core::slurp($ep);
+                            my str $html = Smacs::Markdown::to_html($md, resolved_is_dark($st_ref));
+                            StradaGUI::LibUI::browser_set_html($mb, $html);
+                        }
                     }
                 } elsif (length($msg) > 12 && substr($msg, 0, 12) eq "print-ready:") {
                     my str $pp = substr($msg, 12);

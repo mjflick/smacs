@@ -10,6 +10,7 @@ __C__ {
 #include <errno.h>
 #include <signal.h>
 #include <termios.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 
@@ -65,6 +66,11 @@ typedef struct {
 
     SmacsVtCell *grid;       /* rows * cols */
     SmacsVtCell *alt_grid;   /* rows * cols */
+    SmacsVtCell *sync_grid;  /* snapshot shown while DEC synchronized output (?2026h) is active */
+    int sync_active;
+    int sync_cur_r;
+    int sync_cur_c;
+    int sync_cursor_hidden;
     int alt_saved_r;
     int alt_saved_c;
 
@@ -356,6 +362,19 @@ static void vt_dispatch_csi(SmacsVt *vt, char final_ch) {
                 if (set) vt_enter_alt(vt, 1); else vt_leave_alt(vt);
             } else if (mode == 47 || mode == 1047) {
                 if (set) vt_enter_alt(vt, 0); else vt_leave_alt(vt);
+            } else if (mode == 2026) {
+                if (set) {
+                    if (!vt->sync_active && vt->sync_grid) {
+                        memcpy(vt->sync_grid, vt->grid,
+                               sizeof(SmacsVtCell) * (size_t)(vt->rows * vt->cols));
+                        vt->sync_cur_r = vt->cur_r;
+                        vt->sync_cur_c = vt->cur_c;
+                        vt->sync_cursor_hidden = vt->cursor_hidden;
+                        vt->sync_active = 1;
+                    }
+                } else {
+                    vt->sync_active = 0;
+                }
             }
         }
         return;
@@ -710,28 +729,30 @@ static int vt_append_sgr_diff(char *out, int pos, int cap,
 int smacs_vt_get_dims(int64_t vt_ptr, int *rows, int *cols, int *cur_r, int *cur_c, int *cursor_hidden) {
     SmacsVt *vt = (SmacsVt *)(intptr_t)vt_ptr;
     if (!vt) return 0;
+    int use_sync = (vt->sync_active && vt->sync_grid);
     if (rows) *rows = vt->rows;
     if (cols) *cols = vt->cols;
-    if (cur_r) *cur_r = vt->cur_r;
+    if (cur_r) *cur_r = use_sync ? vt->sync_cur_r : vt->cur_r;
     if (cur_c) {
-        int cc = vt->cur_c;
+        int cc = use_sync ? vt->sync_cur_c : vt->cur_c;
         if (cc >= vt->cols) cc = vt->cols - 1;
         if (cc < 0) cc = 0;
         *cur_c = cc;
     }
-    if (cursor_hidden) *cursor_hidden = vt->cursor_hidden;
+    if (cursor_hidden) *cursor_hidden = use_sync ? vt->sync_cursor_hidden : vt->cursor_hidden;
     return 1;
 }
 
 const char *smacs_vt_get_cell(int64_t vt_ptr, int r, int c, uint32_t *fg, uint32_t *bg, uint8_t *attr) {
     SmacsVt *vt = (SmacsVt *)(intptr_t)vt_ptr;
-    if (!vt || !vt->grid || r < 0 || r >= vt->rows || c < 0 || c >= vt->cols) {
+    const SmacsVtCell *src = (vt && vt->sync_active && vt->sync_grid) ? vt->sync_grid : (vt ? vt->grid : NULL);
+    if (!vt || !src || r < 0 || r >= vt->rows || c < 0 || c >= vt->cols) {
         if (fg) *fg = 0;
         if (bg) *bg = 0;
         if (attr) *attr = 0;
         return " ";
     }
-    const SmacsVtCell *cell = &vt->grid[r * vt->cols + c];
+    const SmacsVtCell *cell = &src[r * vt->cols + c];
     if (fg) *fg = cell->fg;
     if (bg) *bg = cell->bg;
     if (attr) *attr = cell->attr;
@@ -852,8 +873,11 @@ func spawn(int $rows, int $cols, str $shell_cmd, str $cwd) int {
         vt->scroll_bot = r - 1;
         vt->grid = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(r * c));
         vt->alt_grid = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(r * c));
+        vt->sync_grid = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(r * c));
         vt_clear_grid(vt->grid, r, c, 0);
         vt_clear_grid(vt->alt_grid, r, c, 0);
+        if (vt->sync_grid) vt_clear_grid(vt->sync_grid, r, c, 0);
+        vt->sync_active = 0;
 
         return strada_new_int((int64_t)(intptr_t)vt);
     }
@@ -998,8 +1022,11 @@ func spawn_exec(int $rows, int $cols, str $exe_path, scalar $argv_arr, str $cwd,
         vt->scroll_bot = r - 1;
         vt->grid = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(r * c));
         vt->alt_grid = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(r * c));
+        vt->sync_grid = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(r * c));
         vt_clear_grid(vt->grid, r, c, 0);
         vt_clear_grid(vt->alt_grid, r, c, 0);
+        if (vt->sync_grid) vt_clear_grid(vt->sync_grid, r, c, 0);
+        vt->sync_active = 0;
 
         return strada_new_int((int64_t)(intptr_t)vt);
     }
@@ -1086,11 +1113,12 @@ func poll_output(int $vt_ptr) int {
 
         unsigned char buf[16384];
         int changed = 0;
-        for (int iter = 0; iter < 16; iter++) {
+        for (int iter = 0; iter < 64; iter++) {
             ssize_t n = read(vt->master_fd, buf, sizeof(buf));
             if (n > 0) {
                 vt_feed_bytes(vt, buf, (size_t)n);
                 changed = 1;
+                if (iter >= 16 && !vt->sync_active) break;
             } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
                 /* Child closed slave PTY (EOF / EIO on Linux) */
                 close(vt->master_fd);
@@ -1143,26 +1171,76 @@ func poll_output(int $vt_ptr) int {
     }
 }
 
-func send_bytes(int $vt_ptr, str $data) int {
-    my int $mfd = Smacs::Term::master_fd($vt_ptr);
-    if ($mfd < 0 || Smacs::Term::is_alive($vt_ptr) == 0) { return 0; }
-    my int $total = core::byte_length($data);
-    my int $off = 0;
-    while ($off < $total) {
-        my str $chunk = ($off == 0) ? $data : core::byte_substr($data, $off, $total - $off);
-        my int $w = core::write_fd($mfd, $chunk);
-        if ($w > 0) {
-            $off = $off + $w;
-        } else {
-            my int $err = core::errno();
-            if ($err == 11 || $err == 4) {
-                core::usleep(1000);
-            } else {
-                last;
-            }
-        }
+func scrollback_count(int $vt_ptr) int {
+    if ($vt_ptr == 0) { return 0; }
+    __C__ {
+        SmacsVt *vt = (SmacsVt *)(intptr_t)strada_to_int(vt_ptr);
+        if (!vt || vt->alt_active) return strada_new_int(0);
+        return strada_new_int(vt->sb_count);
     }
-    return $off;
+}
+
+func send_bytes(int $vt_ptr, str $data) int {
+    if ($vt_ptr == 0) { return 0; }
+    __C__ {
+        SmacsVt *vt = (SmacsVt *)(intptr_t)strada_to_int(vt_ptr);
+        if (!vt || vt->master_fd < 0 || !vt->alive || !data) return strada_new_int(0);
+
+        const char *buf = NULL;
+        size_t total = 0;
+        char *owned = NULL;
+        if (!STRADA_IS_TAGGED_INT(data) && data->type == STRADA_STR && data->value.pv) {
+            buf = data->value.pv;
+            total = STRADA_STR_BYTELEN(data);
+            if (total == 0 && buf[0] != '\0') total = strlen(buf);
+        } else {
+            owned = strada_to_str(data);
+            if (!owned) return strada_new_int(0);
+            buf = owned;
+            total = strlen(owned);
+        }
+
+        size_t off = 0;
+        int retries = 0;
+        while (off < total) {
+            ssize_t w = write(vt->master_fd, buf + off, total - off);
+            if (w > 0) {
+                off += (size_t)w;
+                retries = 0;
+                continue;
+            }
+            if (w < 0 && errno == EINTR) {
+                continue;
+            }
+            if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                if (++retries > 200) break;
+                struct pollfd pfd;
+                pfd.fd = vt->master_fd;
+                pfd.events = POLLOUT | POLLIN;
+                pfd.revents = 0;
+                int pr = poll(&pfd, 1, 20);
+                if (pr > 0) {
+                    if (pfd.revents & POLLIN) {
+                        unsigned char rbuf[16384];
+                        ssize_t nr = read(vt->master_fd, rbuf, sizeof(rbuf));
+                        if (nr > 0) {
+                            vt_feed_bytes(vt, rbuf, (size_t)nr);
+                        }
+                    }
+                    if ((pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) && !(pfd.revents & POLLOUT)) {
+                        break;
+                    }
+                } else if (pr < 0 && errno != EINTR) {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+
+        free(owned);
+        return strada_new_int((int64_t)off);
+    }
 }
 
 func resize(int $vt_ptr, int $new_rows, int $new_cols) void {
@@ -1176,9 +1254,11 @@ func resize(int $vt_ptr, int $new_rows, int $new_cols) void {
 
         SmacsVtCell *ng = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(nr * nc));
         SmacsVtCell *nag = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(nr * nc));
-        if (!ng || !nag) { free(ng); free(nag); return; }
+        SmacsVtCell *nsg = (SmacsVtCell *)malloc(sizeof(SmacsVtCell) * (size_t)(nr * nc));
+        if (!ng || !nag || !nsg) { free(ng); free(nag); free(nsg); return; }
         vt_clear_grid(ng, nr, nc, 0);
         vt_clear_grid(nag, nr, nc, 0);
+        vt_clear_grid(nsg, nr, nc, 0);
 
         int copy_r = vt->rows < nr ? vt->rows : nr;
         int copy_c = vt->cols < nc ? vt->cols : nc;
@@ -1201,8 +1281,11 @@ func resize(int $vt_ptr, int $new_rows, int $new_cols) void {
         }
         free(vt->grid);
         free(vt->alt_grid);
+        free(vt->sync_grid);
         vt->grid = ng;
         vt->alt_grid = nag;
+        vt->sync_grid = nsg;
+        vt->sync_active = 0;
         vt->rows = nr;
         vt->cols = nc;
         vt->cur_r -= src_r_off;
@@ -1282,6 +1365,79 @@ func render_row(int $vt_ptr, int $row, int $max_cols) str {
         }
         for (int c = lim; c < mc && pos + 1 < cap; c++) {
             out[pos++] = ' ';
+        }
+        out[pos] = '\0';
+        StradaValue *sv = strada_new_str_len(out, (size_t)pos);
+        free(out);
+        return sv;
+    }
+}
+
+# Render row $row (0..rows-1) up to $max_cols, trimming trailing default-styled spaces.
+func render_row_trimmed(int $vt_ptr, int $row, int $max_cols) str {
+    if ($vt_ptr == 0 || $row < 0 || $max_cols <= 0) { return ""; }
+    __C__ {
+        SmacsVt *vt = (SmacsVt *)(intptr_t)strada_to_int(vt_ptr);
+        int r = (int)strada_to_int(row);
+        int mc = (int)strada_to_int(max_cols);
+        if (!vt || r < 0 || r >= vt->rows || mc <= 0) return strada_new_str("");
+
+        int lim = vt->cols < mc ? vt->cols : mc;
+        int last_vis = -1;
+        for (int c = lim - 1; c >= 0; c--) {
+            const SmacsVtCell *cell = &vt->grid[r * vt->cols + c];
+            if (cell->fg != 0 || cell->bg != 0 || (cell->attr & ~SMACS_VT_ATTR_CONT) != 0 ||
+                cell->bytes[0] != ' ' || cell->bytes[1] != '\0') {
+                last_vis = c;
+                break;
+            }
+        }
+        if (last_vis < 0) return strada_new_str("");
+
+        int cap = (last_vis + 1) * 40 + 128;
+        char *out = (char *)malloc((size_t)cap);
+        if (!out) return strada_new_str("");
+        int pos = 0;
+
+        uint32_t cur_fg = 0;
+        uint32_t cur_bg = 0;
+        uint8_t cur_attr = 0;
+        int styled = 0;
+
+        for (int c = 0; c <= last_vis; c++) {
+            const SmacsVtCell *cell = &vt->grid[r * vt->cols + c];
+            if (cell->attr & SMACS_VT_ATTR_CONT) {
+                continue;
+            }
+            int is_wide_next = (c + 1 < vt->cols && (vt->grid[r * vt->cols + c + 1].attr & SMACS_VT_ATTR_CONT));
+            const char *glyph = (is_wide_next && c + 1 >= lim) ? " " : cell->bytes;
+
+            uint8_t cattr = cell->attr & ~SMACS_VT_ATTR_CONT;
+            if (cell->fg != cur_fg || cell->bg != cur_bg || cattr != cur_attr) {
+                if (cell->fg == 0 && cell->bg == 0 && cattr == 0) {
+                    if (styled && pos + 8 < cap) {
+                        memcpy(out + pos, "\x1b[0m", 4);
+                        pos += 4;
+                    }
+                    styled = 0;
+                } else {
+                    pos = vt_append_sgr_diff(out, pos, cap, cell->fg, cell->bg, cattr);
+                    styled = 1;
+                }
+                cur_fg = cell->fg;
+                cur_bg = cell->bg;
+                cur_attr = cattr;
+            }
+            size_t gl = strlen(glyph);
+            if (gl == 0) { glyph = " "; gl = 1; }
+            if (pos + (int)gl < cap) {
+                memcpy(out + pos, glyph, gl);
+                pos += (int)gl;
+            }
+        }
+        if (styled && pos + 8 < cap) {
+            memcpy(out + pos, "\x1b[0m", 4);
+            pos += 4;
         }
         out[pos] = '\0';
         StradaValue *sv = strada_new_str_len(out, (size_t)pos);
@@ -1371,6 +1527,7 @@ func destroy(int $vt_ptr) void {
         }
         free(vt->grid);
         free(vt->alt_grid);
+        free(vt->sync_grid);
         free(vt);
     }
 }
