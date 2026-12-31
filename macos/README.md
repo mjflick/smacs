@@ -34,4 +34,4 @@ open /Users/mflickin/build/smacs/macos/Smacs.app
 make -C /Users/mflickin/build/smacs/macos install
 ```
 
-To use `Smacs.app` as your default macOS Notepad / plain-text editor: in Finder, select any `.txt` (or `.md` / `.strada` / `.c`) file, press `⌘I` (**Get Info**), choose **Smacs.app** under **Open with**, and click **Change All…**.
+To use `Smacs.app` as your default macOS Notepad / plain-text editor: in Finder, select any `.txt` (or `.md` / `.strada` / `.sa` / `.sm` / `.c`) file, press `⌘I` (**Get Info**), choose **Smacs.app** under **Open with**, and click **Change All…**.

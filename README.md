@@ -105,7 +105,7 @@ Categories are shown as badges (e.g. `[kw]`, `[type]`, `[fn]`, `[meth]`)
 in the completion popup. Multiple lines with the same category are combined.
 
 The language name is derived from the filename: `strada.complete` provides
-completions when editing `.strada` files, `c.complete` for `.c` files, etc.
+completions when editing `.strada`, `.sa` and `.sm` files, `c.complete` for `.c` files, etc.
 
 ### Using Completion
 

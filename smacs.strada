@@ -2458,7 +2458,7 @@ func syn_detect(str $filename) str {
     if ($ext eq "pl" || $ext eq "pm" || $ext eq "t") {
         return "perl";
     }
-    if ($ext eq "strada" || $ext eq "st") {
+    if ($ext eq "strada" || $ext eq "sa" || $ext eq "sm" || $ext eq "st") {
         return "strada";
     }
     if ($ext eq "py") {

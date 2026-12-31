@@ -1,1 +1,1 @@
-au BufRead,BufNewFile *.strada,*.st setfiletype strada
+au BufRead,BufNewFile *.strada,*.sa,*.sm,*.st setfiletype strada
